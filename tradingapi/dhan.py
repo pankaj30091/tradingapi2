@@ -2248,7 +2248,10 @@ class Dhan(BrokerBase):
             result = merged.groupby("long_symbol", as_index=False).agg(
                 {"quantity_x": "sum", "quantity_y": "sum"}
             )
-            result["quantity"] = result["quantity_y"].fillna(0) + result["quantity_x"].fillna(0)
+            result["quantity"] = (
+                pd.to_numeric(result["quantity_y"], errors="raise").fillna(0)
+                + pd.to_numeric(result["quantity_x"], errors="raise").fillna(0)
+            )
             result = result[["long_symbol", "quantity"]]
 
             if not long_symbol:
