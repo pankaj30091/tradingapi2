@@ -401,33 +401,44 @@ class FivePaisa(BrokerBase):
             context = create_error_context(broker_type="FivePaisa", config_keys=list(kwargs.keys()), error=str(e))
             raise BrokerConnectionError(f"Failed to initialize FivePaisa broker: {str(e)}", context)
 
-    def _fetch_trade_info(self, requests_list):
-        """Validate the HTTP response before decoding trade information."""
+    def _fetch_trade_book(self, requests_list):
+        """Fetch fresh executions and match the requested exchange orders."""
         from py5paisa.const import HEADERS
 
         api = self.api
         if api is None:
             raise BrokerConnectionError("API client not initialized")
         payload = {
-            "head": {"key": api.USER_KEY, "requestCode": "5PTrdInfo"},
-            "body": {"ClientCode": api.client_code, "TradeInformationList": requests_list},
+            "head": {"key": api.USER_KEY},
+            "body": {"ClientCode": api.client_code},
         }
         headers = dict(HEADERS)
         headers["Authorization"] = f"Bearer {api.access_token or api.Jwt_token}"
         headers["5Paisa-API-Uid"] = api.APIUID
         response = None
         try:
-            response = api.session.post(api.TRADE_INFO_ROUTE, json=payload, headers=headers)
+            response = api.session.post(api.TRADEBOOK_ROUTE, json=payload, headers=headers)
             response.raise_for_status()
             result = response.json()
             body = result.get("body") if isinstance(result, dict) else None
-            if not isinstance(body, dict) or not isinstance(body.get("TradeDetail"), list):
-                raise ValueError("Missing TradeDetail list")
-            return body
+            if not isinstance(body, dict) or str(body.get("Status")) not in ("0", "1"):
+                raise ValueError("Unsuccessful TradeBook response")
+            head = result.get("head", {})
+            if not isinstance(head, dict) or str(head.get("status", "0")) != "0":
+                raise ValueError("Unsuccessful TradeBook response header")
+            trades = body.get("TradeBookDetail")
+            if not isinstance(trades, list) or any(not isinstance(trade, dict) for trade in trades):
+                raise ValueError("Missing TradeBookDetail list")
+            fields = ("Exch", "ExchType", "ExchOrderID", "ScripCode")
+            requested = {tuple(str(req[field]).strip() for field in fields) for req in requests_list}
+            return [
+                trade for trade in trades
+                if tuple(str(trade.get(field, "")).strip() for field in fields) in requested
+            ]
         except (httpx.HTTPError, ValueError) as error:
             trading_logger.log_warning(
-                "TradeInformation unavailable; falling back to OrderBook",
-                {"url": api.TRADE_INFO_ROUTE,
+                "TradeBook unavailable; falling back to OrderBook",
+                {"url": api.TRADEBOOK_ROUTE,
                  "http_status": response.status_code if response is not None else None,
                  "error_type": type(error).__name__},
             )
@@ -2725,10 +2736,9 @@ class FivePaisa(BrokerBase):
                         ]
                         if self.api is None:
                             raise BrokerConnectionError("API client not initialized")
-                        trade_info = self._fetch_trade_info(req_list_)
-                        if trade_info is None:
+                        trade_details = self._fetch_trade_book(req_list_)
+                        if trade_details is None:
                             return get_orderinfo_from_orders(order.exch_order_id, order, broker_order_id)
-                        trade_details = cast(List[Dict[str, Any]], trade_info["TradeDetail"])
                         if len(trade_details) > 0:
                             price = [cast(float, trade["Qty"]) * cast(float, trade["Rate"]) for trade in trade_details]
                             filled = [cast(float, trade["Qty"]) for trade in trade_details]
@@ -2736,14 +2746,11 @@ class FivePaisa(BrokerBase):
                             fill_size = np.sum(filled)
                             fill_price = price / fill_size
                             status = OrderStatus.UNDEFINED
-                            if str(trade_info["Status"]) == "Cancelled":
-                                status = OrderStatus.CANCELLED
-                            elif fill_size == round(float(order.quantity)):
+                            if fill_size == round(float(order.quantity)):
                                 status = OrderStatus.FILLED
-                            elif trade_details[0].get("ExchOrderID") not in [None, "None", 0, "0"]:
-                                status = OrderStatus.OPEN
                             else:
-                                status = OrderStatus.PENDING
+                                book_info = get_orderinfo_from_orders(order.exch_order_id, order, broker_order_id)
+                                status = book_info.status
                             trading_logger.log_debug(
                                 "Trade details processed",
                                 {
@@ -2764,13 +2771,11 @@ class FivePaisa(BrokerBase):
                                 broker=self.broker,
                             )
                         else:
-                            # No executions: if the order is also gone from the book,
-                            # it was cancelled/expired unfilled — not an open position.
+                            # An empty trade book does not establish cancellation.
                             return get_orderinfo_from_orders(
                                 order.exch_order_id,
                                 order,
                                 broker_order_id,
-                                missing_as_cancelled=True,
                             )
                     except Exception as e:
                         context = create_error_context(
