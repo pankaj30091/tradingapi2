@@ -135,6 +135,56 @@ class MarketHoursConfigTest(unittest.TestCase):
         self.assertEqual(before.strftime("%H:%M:%S"), "15:30:00")
         self.assertEqual(after.strftime("%H:%M:%S"), "15:40:00")
 
+    def test_expiring_index_contracts_stop_early_on_expiry_day(self):
+        hours = {
+            "CASH": {"open_time": "09:15:00", "close_time": "15:30:00"},
+            "FNO": {
+                "open_time": "09:15:00",
+                "close_time": "15:45:00",
+                "index_expiry_close_time": "15:30:00",
+            },
+        }
+        updated = {
+            **MARKET_CONFIG,
+            "market_hours": MARKET_CONFIG["market_hours"]
+            + [{"effective_date": "2026-12-07", "exchanges": {"NSE": hours, "BSE": hours}}],
+        }
+        with patch.object(self.config, "configs", updated):
+            close = config.get_market_close_time
+            expiring = "NIFTY_OPT_20261208_CALL_25000"
+            self.assertEqual(close("NSE", symbol=expiring, as_of="2026-12-08"), "15:30:00")
+            self.assertEqual(close("NSE", symbol=expiring, as_of="2026-12-07"), "15:45:00")
+            self.assertEqual(
+                close(symbol="SENSEX_FUT_20261210__", as_of=dt.date(2026, 12, 10)), "15:30:00"
+            )
+            self.assertEqual(
+                close("NSE", symbol="NIFTY_OPT_20261215_CALL_25000", as_of="2026-12-08"), "15:45:00"
+            )
+            self.assertEqual(
+                close("NSE", symbol="TCS_OPT_20261229_CALL_3000", as_of="2026-12-29"), "15:45:00"
+            )
+            self.assertEqual(close("NSE", symbol="NIFTY_IND___", as_of="2026-12-08"), "15:30:00")
+            self.assertEqual(
+                market_hours.latest_close_datetime(dt.date(2026, 12, 8)).time(), dt.time(15, 45)
+            )
+            self.assertEqual(
+                market_hours.expiry_datetime("NIFTY_IND___", "20261208", "NSE"),
+                dt.datetime(2026, 12, 8, 15, 30),
+            )
+            self.assertEqual(
+                market_hours.expiry_datetime("TCS_OPT_20261229_CALL_3000"),
+                dt.datetime(2026, 12, 29, 15, 45),
+            )
+            # Option symbol with its future's expiry: the future's own expiry day applies.
+            self.assertEqual(
+                utils._derivative_expiry_datetime("20261229", expiring, "NFO"),
+                dt.datetime(2026, 12, 29, 15, 30),
+            )
+            # Schedules before the change keep one F&O close for every contract.
+            self.assertEqual(
+                close("NSE", symbol="NIFTY_OPT_20261124_CALL_25000", as_of="2026-11-24"), "15:40:00"
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

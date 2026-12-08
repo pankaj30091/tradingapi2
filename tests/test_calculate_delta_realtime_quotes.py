@@ -11,6 +11,18 @@ from tradingapi import utils
 
 
 class CalculateDeltaRealtimeQuotesTest(unittest.TestCase):
+    def test_years_to_expiry_is_zero_after_expiry_close(self):
+        ref_time = dt.datetime(2026, 12, 8, 15, 30, 5)
+        expiry = dt.datetime(2026, 12, 8, 15, 30)
+
+        with (
+            patch.object(utils, "get_tradingapi_now", return_value=ref_time),
+            patch.object(utils, "_derivative_expiry_datetime", return_value=expiry),
+        ):
+            years = utils._years_to_expiry("NIFTY_OPT_20261208_CALL_26000")
+
+        self.assertEqual(years, 0.0)
+
     def test_calculate_delta_returns_nan_without_live_bid_ask(self):
         ticker = SimpleNamespace(bid=0.0, ask=0.0, prior_close=123.45)
         expiry = (dt.date.today() + dt.timedelta(days=30)).strftime("%Y%m%d")

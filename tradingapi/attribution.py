@@ -750,7 +750,11 @@ def calculate_attribution_for_trade(
         else:
             exit_time = pd.to_datetime(exit_time_str)
 
-        exit_day_market_close = exit_time.replace(hour=15, minute=30, second=0, microsecond=0)
+        exit_day_market_close = pd.Timestamp(
+            _market_close_datetime(exit_time.strftime("%Y%m%d"), combo_symbol, get_exchange(combo_symbol))
+        )
+        if exit_time.tzinfo is not None:
+            exit_day_market_close = exit_day_market_close.tz_localize(exit_time.tzinfo)
         if exit_time > exit_day_market_close:
             exit_time = exit_day_market_close
 

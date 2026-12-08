@@ -577,6 +577,17 @@ def _market_time_or_default(value: Any, default: str) -> str:
         return default
 
 
+def _is_index_expiry_day(symbol_key: str, target_date: dt.date) -> bool:
+    """True when the symbol is an index future/option expiring on target_date."""
+    parts = symbol_key.split("_")
+    return (
+        len(parts) > 2
+        and parts[1] in {"FUT", "OPT"}
+        and ("NIFTY" in parts[0] or "SENSEX" in parts[0])
+        and parts[2] == target_date.strftime("%Y%m%d")
+    )
+
+
 def _get_market_session_time(
     time_key: str,
     fallback_key: str,
@@ -632,6 +643,8 @@ def _get_market_session_time(
         market_hours = exchange_hours.get(normalized_market) or exchange_hours.get("DEFAULT") or {}
         session_time = market_hours.get(time_key) if isinstance(market_hours, dict) else None
         if session_time:
+            if time_key == "close_time" and _is_index_expiry_day(symbol_key, target_date):
+                session_time = market_hours.get("index_expiry_close_time") or session_time
             return _market_time_or_default(session_time, fallback)
     return fallback
 

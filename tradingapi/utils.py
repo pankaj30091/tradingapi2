@@ -39,6 +39,7 @@ from .broker_base import (
     is_missing_exchange_order_id,
 )
 from .config import get_config, get_fno_freeze_limit, get_market_close_time
+from .market_hours import expiry_datetime
 from .exceptions import (
     SymbolError,
     TradingAPIError,
@@ -3300,10 +3301,9 @@ def _derivative_expiry_datetime(
     exchange: str,
     market_close_time: Optional[str] = None,
 ) -> dt.datetime:
-    close_time = market_close_time or get_market_close_time(
-        exchange=exchange, market="FNO", symbol=symbol, as_of=expiry
-    )
-    return dt.datetime.strptime(f"{expiry} {close_time}", "%Y%m%d %H:%M:%S")
+    if market_close_time:
+        return dt.datetime.strptime(f"{expiry} {market_close_time}", "%Y%m%d %H:%M:%S")
+    return expiry_datetime(symbol, expiry, exchange)
 
 
 def get_option_underlying_price(
@@ -3466,6 +3466,8 @@ def _years_to_expiry(
     expiry = _derivative_expiry_datetime(
         long_symbol.split("_")[2], long_symbol, exchange, market_close_time
     )
+    if ref_time >= expiry:
+        return 0.0
     return calc_fractional_business_days(ref_time, expiry) / 252
 
 

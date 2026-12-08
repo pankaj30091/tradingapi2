@@ -207,6 +207,15 @@ market_hours:
       BSE:
         CASH: {open_time: "09:15:00", close_time: "15:35:00"}
         FNO: {open_time: "09:15:00", close_time: "15:40:00"}
+  - effective_date: "2026-12-07"
+    exchanges:
+      NSE:
+        CASH: {open_time: "09:15:00", close_time: "15:30:00"}
+        # index_expiry_close_time: expiring index contracts stop early on expiry day
+        FNO: {open_time: "09:15:00", close_time: "15:45:00", index_expiry_close_time: "15:30:00"}
+      BSE:
+        CASH: {open_time: "09:15:00", close_time: "15:30:00"}
+        FNO: {open_time: "09:15:00", close_time: "15:45:00", index_expiry_close_time: "15:30:00"}
 
 # FivePaisa Broker Configuration
 FIVEPAISA:

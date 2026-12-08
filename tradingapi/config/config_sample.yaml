@@ -22,6 +22,24 @@ market_hours:
         FNO:
           open_time: "09:15:00"
           close_time: "15:40:00"
+  - effective_date: "2026-12-07"
+    exchanges:
+      NSE:
+        CASH:
+          open_time: "09:15:00"
+          close_time: "15:30:00"
+        FNO:
+          open_time: "09:15:00"
+          close_time: "15:45:00"
+          index_expiry_close_time: "15:30:00" # Expiring index contracts on expiry day
+      BSE:
+        CASH:
+          open_time: "09:15:00"
+          close_time: "15:30:00"
+        FNO:
+          open_time: "09:15:00"
+          close_time: "15:45:00"
+          index_expiry_close_time: "15:30:00"
 
 # Optional: proxy for broker HTTP requests (e.g. connect, save_symbol_data).
 # USE_PROXY: trading API calls. USE_PROXY_SYMBOL_DOWNLOAD: symbol master download only.
