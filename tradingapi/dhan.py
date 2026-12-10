@@ -973,15 +973,37 @@ class Dhan(BrokerBase):
                 "scripList": scripts,
                 "scripts": scripts,
             }
-            response = self.api.session.post(
-                self.api.base_url + "/margincalculator/multi",
-                headers=self.api.header,
-                timeout=self.api.timeout,
-                data=json.dumps(payload),
-            )
-            out = self.api._parse_response(response)
-            if not out or out.get("status") != "success":
-                raise MarginError(f"Dhan basket margin calculation failed: {_extract_dhan_error(out)}")
+            out: Any = None
+            failure_details: Dict[str, Any] = {}
+            for attempt in range(1, 3):
+                response = self.api.session.post(
+                    self.api.base_url + "/margincalculator/multi",
+                    headers=self.api.header,
+                    timeout=self.api.timeout,
+                    data=json.dumps(payload),
+                )
+                out = self.api._parse_response(response)
+                if out and out.get("status") == "success":
+                    break
+                failure_details = _extract_dhan_error_details(out)
+                failure_details["http_status"] = getattr(response, "status_code", None)
+                failure_details["response_body"] = str(getattr(response, "text", ""))[:2000]
+                if attempt < 2:
+                    trading_logger.log_warning(
+                        "Dhan basket margin request failed; retrying once",
+                        {
+                            "attempt": attempt,
+                            "combo_symbol": combo_symbol,
+                            **failure_details,
+                        },
+                    )
+                    time.sleep(0.25)
+            else:
+                raise MarginError(
+                    f"Dhan basket margin calculation failed: {_extract_dhan_error(out)}; "
+                    f"http_status={failure_details.get('http_status')}; "
+                    f"response_body={failure_details.get('response_body')}"
+                )
 
             data = out.get("data", {}) or {}
             total_margin = data.get("total_margin", data.get("totalMargin"))
