@@ -21,8 +21,17 @@ import pytz
 import websockets
 from websockets.exceptions import ConnectionClosed, ConnectionClosedOK
 
-from dhanhq import DhanFeed as MarketFeed
+try:
+    from dhanhq import DhanFeed as MarketFeed
+except ImportError:  # pragma: no cover - dhanhq >= 2.1 renamed the feed class
+    from dhanhq import MarketFeed
+
 from dhanhq import dhanhq as dhanhq_sdk
+
+try:
+    from dhanhq import DhanContext as _DhanContext
+except ImportError:  # pragma: no cover - older dhanhq builds
+    _DhanContext = None
 
 from .broker_base import (
     BrokerBase,
@@ -245,6 +254,96 @@ def _is_dhan_auth_error(details: Dict[str, Any]) -> bool:
 
 def _is_dhan_no_data_error(details: Dict[str, Any]) -> bool:
     return str(details.get("error_code") or "").upper() == "DH-907"
+
+
+def _is_dhan_input_error(details: Dict[str, Any]) -> bool:
+    code = str(details.get("error_code") or "").upper()
+    error_type = str(details.get("error_type") or "").lower()
+    message = str(details.get("error_message") or "").lower()
+    return (
+        code == "DH-905"
+        or error_type == "input_exception"
+        or "missing required fields" in message
+        or "bad values for parameters" in message
+    )
+
+
+def _make_dhan_client(client_id: str, access_token: str):
+    """
+    Build a dhanhq client across SDK generations.
+
+    Older packages accept ``dhanhq(client_id, access_token)`` and expose HTTP
+    attributes on the client. Newer packages require ``DhanContext`` and keep
+    HTTP state on ``dhan_http``; mirror those attributes so existing call sites
+    keep working.
+    """
+    try:
+        api = dhanhq_sdk(client_id, access_token)
+    except TypeError:
+        if _DhanContext is None:
+            raise
+        api = dhanhq_sdk(_DhanContext(client_id, access_token))
+
+    http = getattr(api, "dhan_http", None)
+    if http is not None:
+        for attr in ("session", "header", "base_url", "timeout", "client_id", "_parse_response"):
+            if not hasattr(api, attr) and hasattr(http, attr):
+                setattr(api, attr, getattr(http, attr))
+    return api
+
+
+def _dhan_derivative_product_types() -> List[str]:
+    """Product types to try for F&O / commodity margin quotes."""
+    # Official multi-margin examples use INTRADAY; MARGIN remains valid for NRML-style books.
+    primary = str(getattr(dhanhq_sdk, "INTRA", "INTRADAY") or "INTRADAY").upper()
+    secondary = str(getattr(dhanhq_sdk, "MARGIN", "MARGIN") or "MARGIN").upper()
+    ordered = [primary]
+    if secondary not in ordered:
+        ordered.append(secondary)
+    return ordered
+
+
+def _build_dhan_multi_margin_scrip(
+    *,
+    exchange_segment: str,
+    net_qty: int,
+    product_type: str,
+    security_id: Any,
+    price: float,
+) -> Dict[str, Any]:
+    """Build one scripList entry for POST /margincalculator/multi."""
+    scrip = {
+        "exchangeSegment": str(exchange_segment).upper(),
+        "transactionType": dhanhq_sdk.BUY if int(net_qty) > 0 else dhanhq_sdk.SELL,
+        "quantity": abs(int(net_qty)),
+        "productType": str(product_type).upper(),
+        "securityId": str(security_id),
+        "price": float(price),
+        # Price is a live quote used as a limit reference; omit triggerPrice unless SL.
+        "orderType": str(getattr(dhanhq_sdk, "LIMIT", "LIMIT")).upper(),
+    }
+    return scrip
+
+
+def _build_dhan_multi_margin_payload(
+    *,
+    client_id: str,
+    scrip_list: List[Dict[str, Any]],
+    include_position: bool = False,
+    include_order: bool = False,
+) -> Dict[str, Any]:
+    """
+    Build the exact multi-margin body Dhan accepts.
+
+    Do not send undocumented aliases such as ``scripts`` / ``includeOrders`` —
+    those can produce DH-905 ("Missing required fields, bad values...").
+    """
+    return {
+        "dhanClientId": str(client_id),
+        "includePosition": bool(include_position),
+        "includeOrder": bool(include_order),
+        "scripList": list(scrip_list),
+    }
 
 
 def _symbol_supports_oi(long_symbol: str) -> bool:
@@ -558,7 +657,7 @@ class Dhan(BrokerBase):
             access_token = self._load_access_token()
 
             self._stream_credentials = {"client_id": str(client_id), "access_token": str(access_token)}
-            self.api = dhanhq_sdk(client_id, access_token)
+            self.api = _make_dhan_client(str(client_id), str(access_token))
 
             # Verify connection
             if not self.is_connected():
@@ -720,7 +819,7 @@ class Dhan(BrokerBase):
             raise AuthenticationError(f"{self.account_key}.CLIENT_ID not configured")
         access_token = self._load_access_token(force_refresh=True)
         self._stream_credentials = {"client_id": str(client_id), "access_token": str(access_token)}
-        self.api = dhanhq_sdk(client_id, access_token)
+        self.api = _make_dhan_client(str(client_id), str(access_token))
         self._last_is_connected_result = None
         self._last_is_connected_check_ts = 0.0
         trading_logger.log_info("Refreshed Dhan access token", {"broker": self.account_key})
@@ -926,7 +1025,7 @@ class Dhan(BrokerBase):
                 raise BrokerConnectionError("Dhan API not initialized")
 
             combo_legs = parse_combo_symbol(combo_symbol)
-            scripts: List[Dict[str, Any]] = []
+            resolved_legs: List[Dict[str, Any]] = []
 
             for long_symbol, leg_ratio in combo_legs.items():
                 net_qty = int(leg_ratio) * int(order_size)
@@ -945,55 +1044,122 @@ class Dhan(BrokerBase):
                 if price is None:
                     raise MarginError(f"No usable market price found for {long_symbol}")
 
-                if exchange_segment in (dhanhq_sdk.NSE_FNO, dhanhq_sdk.BSE_FNO, dhanhq_sdk.MCX):
-                    product_type = dhanhq_sdk.MARGIN
-                else:
-                    product_type = dhanhq_sdk.CNC
-
-                scripts.append(
+                is_derivative = exchange_segment in (
+                    dhanhq_sdk.NSE_FNO,
+                    dhanhq_sdk.BSE_FNO,
+                    dhanhq_sdk.MCX,
+                )
+                resolved_legs.append(
                     {
-                        "exchangeSegment": str(exchange_segment).upper(),
-                        "transactionType": dhanhq_sdk.BUY if net_qty > 0 else dhanhq_sdk.SELL,
-                        "quantity": abs(int(net_qty)),
-                        "productType": str(product_type).upper(),
-                        "securityId": str(security_id),
+                        "long_symbol": long_symbol,
+                        "net_qty": net_qty,
+                        "security_id": security_id,
+                        "exchange_segment": exchange_segment,
                         "price": float(price),
-                        "triggerPrice": 0.0,
+                        "is_derivative": is_derivative,
                     }
                 )
 
-            if not scripts:
+            if not resolved_legs:
                 return 0.0
 
-            payload = {
-                "dhanClientId": self.api.client_id,
-                "includePosition": net,
-                "includeOrder": net,
-                "includeOrders": False,
-                "scripList": scripts,
-                "scripts": scripts,
-            }
-            response = self.api.session.post(
-                self.api.base_url + "/margincalculator/multi",
-                headers=self.api.header,
-                timeout=self.api.timeout,
-                data=json.dumps(payload),
-            )
-            out = self.api._parse_response(response)
-            if not out or out.get("status") != "success":
-                raise MarginError(f"Dhan basket margin calculation failed: {_extract_dhan_error(out)}")
+            product_candidates = _dhan_derivative_product_types()
+            last_error = None
+            last_payload: Optional[Dict[str, Any]] = None
+            last_out: Any = None
 
-            data = out.get("data", {}) or {}
-            total_margin = data.get("total_margin", data.get("totalMargin"))
-            if total_margin is None:
-                raise MarginError(f"Dhan basket margin response missing total margin: {data}")
-            return float(total_margin)
+            # Equity legs stay CNC; derivative legs try INTRADAY then MARGIN on DH-905.
+            attempt_products = product_candidates if any(leg["is_derivative"] for leg in resolved_legs) else ["CNC"]
+            for product_type in attempt_products:
+                scrip_list = [
+                    _build_dhan_multi_margin_scrip(
+                        exchange_segment=leg["exchange_segment"],
+                        net_qty=leg["net_qty"],
+                        product_type=product_type if leg["is_derivative"] else dhanhq_sdk.CNC,
+                        security_id=leg["security_id"],
+                        price=leg["price"],
+                    )
+                    for leg in resolved_legs
+                ]
+                payload = _build_dhan_multi_margin_payload(
+                    client_id=str(self.api.client_id),
+                    scrip_list=scrip_list,
+                    include_position=bool(net),
+                    include_order=bool(net),
+                )
+                last_payload = payload
+                out = self._post_multi_margin(payload)
+                last_out = out
+                if out and out.get("status") == "success":
+                    data = out.get("data", {}) or {}
+                    total_margin = data.get("total_margin", data.get("totalMargin"))
+                    if total_margin is None:
+                        raise MarginError(f"Dhan basket margin response missing total margin: {data}")
+                    return float(total_margin)
+
+                details = _extract_dhan_error_details(out)
+                last_error = _extract_dhan_error(out)
+                if not _is_dhan_input_error(details):
+                    break
+                trading_logger.log_warning(
+                    "Dhan basket margin rejected; retrying with alternate productType",
+                    {
+                        "combo_symbol": combo_symbol,
+                        "product_type": product_type,
+                        "error": last_error,
+                        "payload": payload,
+                    },
+                )
+
+            trading_logger.log_error(
+                "Dhan basket margin calculation failed",
+                None,
+                {
+                    "combo_symbol": combo_symbol,
+                    "order_size": order_size,
+                    "exchange": exchange,
+                    "error": last_error,
+                    "payload": last_payload,
+                    "response": last_out,
+                },
+                exc_info=False,
+            )
+            raise MarginError(f"Dhan basket margin calculation failed: {last_error}")
 
         except (ValidationError, BrokerConnectionError, SymbolError, MarginError):
             raise
         except Exception as e:
             context = create_error_context(combo_symbol=combo_symbol, order_size=order_size, exchange=exchange, error=str(e))
             raise MarginError(f"Unexpected error in get_margin_requirement: {str(e)}", context)
+
+    def _post_multi_margin(self, payload: Dict[str, Any]) -> Any:
+        """POST /margincalculator/multi via SDK helper when present, else raw session."""
+        if self.api is None:
+            raise BrokerConnectionError("Dhan API not initialized")
+
+        scrip_list = payload.get("scripList") or []
+        include_position = bool(payload.get("includePosition"))
+        include_order = bool(payload.get("includeOrder"))
+
+        sdk_multi = getattr(self.api, "margin_calculator_multi", None)
+        if callable(sdk_multi):
+            try:
+                return sdk_multi(
+                    scrip_list=scrip_list,
+                    include_position=include_position,
+                    include_order=include_order,
+                )
+            except TypeError:
+                # Older/newer signatures may differ; fall through to raw HTTP.
+                pass
+
+        response = self.api.session.post(
+            self.api.base_url + "/margincalculator/multi",
+            headers=self.api.header,
+            timeout=self.api.timeout,
+            data=json.dumps(payload),
+        )
+        return self.api._parse_response(response)
 
     # ------------------------------------------------------------------
     # Exchange mapping helpers
