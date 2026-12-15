@@ -141,6 +141,20 @@ from .globals import get_tradingapi_now
 config = get_config()
 
 
+_COMMODITY_INTERNAL_EXCHANGES = {("N", "Y"): "NCO", ("B", "Y"): "BCO"}
+
+
+def _internal_exchange(exchange: str, exchange_type: str) -> str:
+    """Return TradingAPI's venue key while retaining FivePaisa's raw exchange separately."""
+    raw_exchange = str(exchange).strip().upper()
+    raw_type = str(exchange_type).strip().upper()
+    return _COMMODITY_INTERNAL_EXCHANGES.get((raw_exchange, raw_type), raw_exchange)
+
+
+def _api_exchange_from_internal(exchange: str) -> str:
+    return {"NCO": "N", "BCO": "B"}.get(str(exchange).upper(), str(exchange).upper())
+
+
 # Enhanced exception handler with structured logging
 def my_handler(typ, value, trace):
     context = create_error_context(
@@ -195,7 +209,7 @@ def save_symbol_data(saveToFolder: bool = False):
         codes = codes.map(lambda x: x.strip() if isinstance(x, str) else x)
         codes = codes[
             (codes.Exch.isin(["N", "M", "B"]))
-            & (codes.ExchType.isin(["C", "D"]))
+            & (codes.ExchType.isin(["C", "D", "Y"]))
             & (codes.Series.isin(["EQ", "BE", "XX", "BZ", "RR", "IV", ""]))
         ]
         pattern = r"\d+GS\d+"
@@ -276,11 +290,15 @@ def save_symbol_data(saveToFolder: bool = False):
         codes["long_symbol"] = codes.apply(process_row, axis=1)
         codes = codes.dropna(subset=["long_symbol"])
         codes = codes.drop(columns=["symbol_vec"])
+        # N/Y and B/Y are commodities, not equity/F&O.  Preserve the broker
+        # exchange for wire requests while giving each venue its own mapping key.
+        codes["ApiExch"] = codes["Exch"]
+        codes["Exch"] = codes.apply(lambda row: _internal_exchange(row["Exch"], row["ExchType"]), axis=1)
         if saveToFolder:
             dest_symbol_file = (
                 f"{config.get('FIVEPAISA.SYMBOLCODES')}/{dt.datetime.today().strftime('%Y%m%d')}_symbols.csv"
             )
-            filtered_codes = codes[["long_symbol", "LotSize", "Scripcode", "Exch", "ExchType", "TickSize"]]
+            filtered_codes = codes[["long_symbol", "LotSize", "Scripcode", "Exch", "ApiExch", "ExchType", "TickSize"]]
 
             filtered_codes.to_csv(dest_symbol_file, index=False)
         return codes
@@ -649,6 +667,10 @@ class FivePaisa(BrokerBase):
 
             # Initialize dictionaries to hold mappings for each exchange
             try:
+                if "ApiExch" not in codes.columns:
+                    codes["ApiExch"] = codes["Exch"].map(_api_exchange_from_internal)
+                codes["Exch"] = codes.apply(lambda row: _internal_exchange(row["Exch"], row["ExchType"]), axis=1)
+
                 self.exchange_mappings = {}
 
                 for exchange, group in codes.groupby("Exch"):
@@ -656,7 +678,7 @@ class FivePaisa(BrokerBase):
                         self.exchange_mappings[exchange] = {
                             "symbol_map": dict(zip(group["long_symbol"], group["Scripcode"])),
                             "contractsize_map": dict(zip(group["long_symbol"], group["LotSize"])),
-                            "exchange_map": dict(zip(group["long_symbol"], group["Exch"])),
+                            "exchange_map": dict(zip(group["long_symbol"], group["ApiExch"])),
                             "exchangetype_map": dict(zip(group["long_symbol"], group["ExchType"])),
                             "contracttick_map": dict(zip(group["long_symbol"], group["TickSize"])),
                             "symbol_map_reversed": dict(zip(group["Scripcode"], group["long_symbol"])),
@@ -1401,7 +1423,8 @@ class FivePaisa(BrokerBase):
             # Set broker and get scrip code
             order.broker = self.broker
             try:
-                order.scrip_code = self.exchange_mappings[order.exchange]["symbol_map"].get(order.long_symbol, None)
+                mapping = self.exchange_mappings[order.exchange]
+                order.scrip_code = mapping["symbol_map"].get(order.long_symbol, None)
             except KeyError as e:
                 context = create_error_context(
                     exchange=order.exchange,
@@ -1456,8 +1479,8 @@ class FivePaisa(BrokerBase):
                         # Place order with API
                         payload = {
                             "OrderType": order.order_type,
-                            "Exchange": order.exchange,
-                            "ExchangeType": order.exchange_segment,
+                            "Exchange": mapping["exchange_map"].get(order.long_symbol, _api_exchange_from_internal(order.exchange)),
+                            "ExchangeType": mapping["exchangetype_map"].get(order.long_symbol, order.exchange_segment),
                             "ScripCode": order.scrip_code,
                             "Qty": quantity,
                             "Price": order.price,
@@ -3009,9 +3032,16 @@ class FivePaisa(BrokerBase):
                         # Create symbol_map and exchangetype_map for each exchange
                         refresh_symbol_map = {}
                         refresh_exchangetype_map = {}
+                        refresh_exchange_map = {}
+                        if "ApiExch" not in codes.columns:
+                            codes["ApiExch"] = codes["Exch"].map(_api_exchange_from_internal)
+                        codes["Exch"] = codes.apply(
+                            lambda row: _internal_exchange(row["Exch"], row["ExchType"]), axis=1
+                        )
                         for exch, group in codes.groupby("Exch"):
                             refresh_symbol_map[exch] = dict(zip(group["long_symbol"], group["Scripcode"]))
                             refresh_exchangetype_map[exch] = dict(zip(group["long_symbol"], group["ExchType"]))
+                            refresh_exchange_map[exch] = dict(zip(group["long_symbol"], group["ApiExch"]))
 
                         trading_logger.log_debug(
                             "Symbol mapping loaded from file",
@@ -3066,7 +3096,13 @@ class FivePaisa(BrokerBase):
 
                     exchange = self.map_exchange_for_api(row_outer["long_symbol"], exchange)
                     historical_data_list = []
-                    exch = exchange
+                    exch = (
+                        refresh_exchange_map[exchange].get(row_outer["long_symbol"])
+                        if refresh_mapping and refresh_symbol_map and exchange in refresh_symbol_map
+                        else self.exchange_mappings[exchange].get("exchange_map", {}).get(
+                            row_outer["long_symbol"], _api_exchange_from_internal(exchange)
+                        )
+                    )
                     exch_type = (
                         symbols.get("exch_type")
                         if isinstance(symbols, dict)
@@ -3464,7 +3500,9 @@ class FivePaisa(BrokerBase):
                 context = create_error_context(long_symbol=long_symbol, exchange=exchange)
                 raise ValidationError("Exchange cannot be empty", context)
 
-            result = exchange[0]
+            result = str(exchange).upper()
+            if result not in {"NCO", "BCO"}:
+                result = result[0]
 
             trading_logger.log_debug(
                 "Exchange mapped for API",
@@ -3506,7 +3544,9 @@ class FivePaisa(BrokerBase):
                 context = create_error_context(long_symbol=long_symbol, exchange=exchange)
                 raise ValidationError("Exchange cannot be empty", context)
 
-            if exchange[0] == "N":
+            if str(exchange).upper() in {"NCO", "BCO"}:
+                result = str(exchange).upper()
+            elif exchange[0] == "N":
                 result = "NSE"
             elif exchange[0] == "B":
                 result = "BSE"
@@ -3685,7 +3725,13 @@ class FivePaisa(BrokerBase):
                 return market_feed  # Return default Price object if no scrip code is found
 
             req_list = [
-                {"Exch": mapped_exchange, "ExchType": exch_type, "ScripCode": scrip_code},
+                {
+                    "Exch": self.exchange_mappings[mapped_exchange].get("exchange_map", {}).get(
+                        long_symbol, _api_exchange_from_internal(mapped_exchange)
+                    ),
+                    "ExchType": exch_type,
+                    "ScripCode": scrip_code,
+                },
             ]
 
             try:

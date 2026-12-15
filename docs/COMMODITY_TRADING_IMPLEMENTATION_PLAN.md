@@ -7,7 +7,7 @@ Add segment-safe commodity trading to `tradingapi2`. Use internal exchange codes
 ## Current broker status
 
 - Dhan publishes NSE commodities as `NSE` / segment `M`. Its current Python SDK has no NSE Commodity market-feed constant.
-- 5paisa currently publishes MCX contracts but no NSE Commodity contracts in its public scrip master. Treat NCO as unsupported until the broker provides a verified mapping.
+- 5paisa documents NSE Commodity as `Exch=N`, `ExchType=Y` (and BSE Commodity as `B/Y`). Its public master may lag those contracts, so master refresh must retain `Y` rows when published.
 
 ## Design rules
 
@@ -36,11 +36,11 @@ Add segment-safe commodity trading to `tradingapi2`. Use internal exchange codes
 - Add segment-aware order, margin, position, trade, and order-reconciliation flows.
 - Validate in paper mode, then run an explicitly authorized one-contract live smoke test per supported product type.
 
-### 4. 5paisa capability gate
+### 4. 5paisa NCO support
 
-- Retain MCX behavior.
-- Detect NCO from the 5paisa master/API instead of assuming `Exch` and `ExchType` values.
-- Once available, add NCO symbology, data, execution, margin, reconciliation, and streaming behind that verified mapping.
+- Retain MCX behavior and map `N/Y` to internal `NCO` (`B/Y` to `BCO`), while retaining raw broker exchange values for requests.
+- Add NCO symbology, historical data, quotes, execution, margin, reconciliation, and streaming with the resolved `N/Y` pair.
+- Verify a current master contains the target contract and the account is commodity-enabled before any live smoke test.
 
 ### 5. Operational readiness
 
@@ -58,6 +58,6 @@ Add segment-safe commodity trading to `tradingapi2`. Use internal exchange codes
 
 - NCO and MCX contracts never collide in forward or reverse mappings.
 - Dhan retains NSE Commodity instruments with correct lot and tick metadata.
-- Unsupported 5paisa NCO requests fail before network/order submission.
+- 5paisa NCO quote, history, and order requests use `N/Y` without colliding with NSE equity/F&O mappings.
 - Historical, quote, margin, and order flows retain segment identity end to end.
 - Commodity minute bars obey commodity session configuration.
