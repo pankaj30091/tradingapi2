@@ -2755,6 +2755,8 @@ class FivePaisa(BrokerBase):
                             {
                                 "Exch": exch,
                                 "ExchOrderID": order.exch_order_id,
+                                # Older cached/test mappings may predate segment storage.
+                                # The persisted order segment remains the safe fallback.
                                 "ExchType": mapping.get("exchangetype_map", {}).get(
                                     long_symbol, order.exchange_segment
                                 ),
