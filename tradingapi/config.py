@@ -550,6 +550,7 @@ _EXCHANGE_ALIASES = {
     "BFO": "BSE",
 }
 _FNO_EXCHANGES = {"NFO", "BFO"}
+_COMMODITY_EXCHANGES = {"MCX", "M", "NCO"}
 
 
 def _market_hours_date(value: Any) -> dt.date:
@@ -605,11 +606,14 @@ def _get_market_session_time(
         exchange_key = "BSE" if "SENSEX" in symbol_key else "NSE"
     normalized_exchange = _EXCHANGE_ALIASES.get(exchange_key, exchange_key)
     if market is None:
-        normalized_market = (
-            "FNO"
-            if exchange_key in _FNO_EXCHANGES or "_FUT_" in symbol_key or "_OPT_" in symbol_key
-            else "CASH"
-        )
+        if exchange_key in _COMMODITY_EXCHANGES:
+            normalized_market = "COMMODITY"
+        else:
+            normalized_market = (
+                "FNO"
+                if exchange_key in _FNO_EXCHANGES or "_FUT_" in symbol_key or "_OPT_" in symbol_key
+                else "CASH"
+            )
     else:
         market_key = str(market).strip().upper()
         normalized_market = (

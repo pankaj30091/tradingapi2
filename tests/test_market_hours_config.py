@@ -72,6 +72,23 @@ class MarketHoursConfigTest(unittest.TestCase):
             "15:40:00",
         )
 
+    def test_commodity_exchange_uses_commodity_session(self):
+        updated = {
+            **MARKET_CONFIG,
+            "market_hours": [
+                {
+                    "effective_date": "2026-08-03",
+                    "exchanges": {
+                        "MCX": {"COMMODITY": {"open_time": "09:00:00", "close_time": "23:30:00"}},
+                        "NCO": {"COMMODITY": {"open_time": "09:00:00", "close_time": "23:30:00"}},
+                    },
+                }
+            ],
+        }
+        with patch.object(self.config, "configs", updated):
+            self.assertEqual(config.get_market_close_time("MCX", as_of="2026-08-03"), "23:30:00")
+            self.assertEqual(config.get_market_close_time("NCO", as_of="2026-08-03"), "23:30:00")
+
     def test_session_bounds_uses_symbol_segment(self):
         session_date = dt.date(2026, 8, 3)
         cash = market_hours.session_bounds(session_date, exchange="NSE", symbol="NIFTY_IND___")
