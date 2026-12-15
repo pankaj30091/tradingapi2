@@ -129,10 +129,12 @@ def _normalize_dhan_segment(segment: Any, exchange: Any, instrument_name: Any = 
     exchange_str = str(exchange or "").strip().upper()
     instrument_str = str(instrument_name or "").strip().upper()
 
-    if segment_str in _DHAN_FEED_SEGMENT_MAP:
+    if segment_str in _DHAN_FEED_SEGMENT_MAP or segment_str == "NSE_COMM":
         return segment_str
     if segment_str in ("I", "INDEX") or instrument_str == "INDEX":
         return dhanhq_sdk.INDEX
+    if segment_str in ("M", "COMMODITY", "NSE_COMM") and exchange_str in ("NSE", "N", "NCO"):
+        return "NSE_COMM"
     if segment_str in ("M", "MCX", "MCX_COMM"):
         return dhanhq_sdk.MCX
     if segment_str in ("C", "CUR", "CURRENCY"):
@@ -151,6 +153,8 @@ def _segment_to_exchange_char(segment: Any, exchange: Any = None) -> str:
     exchange_str = str(exchange or "").strip().upper()
     if segment_str in ("BSE_EQ", "BSE_FNO", "BSE_CURRENCY") or exchange_str in ("BSE", "B"):
         return "B"
+    if segment_str == "NSE_COMM" or exchange_str == "NCO":
+        return "NCO"
     if segment_str == "MCX_COMM" or exchange_str in ("MCX", "M"):
         return "M"
     if exchange_str in ("NSE", "N"):
@@ -253,6 +257,9 @@ def _symbol_supports_oi(long_symbol: str) -> bool:
 
 def _extract_dhan_derivative_underlying(row: pd.Series) -> str:
     trading_symbol = str(row.get("TradingSymbol", "") or "").strip().upper()
+    commodity_match = re.match(r"^(.*?)-\d{1,2}[A-Z]{3}\d{4}(?:-|$)", trading_symbol)
+    if commodity_match:
+        return _clean_symbol(commodity_match.group(1))
     match = re.match(r"^(.*?)-[A-Z]{3}\d{4}(?:-|$)", trading_symbol)
     if match:
         return _clean_symbol(match.group(1))
@@ -362,7 +369,7 @@ def save_symbol_data(saveToFolder: bool = False):
             dest_symbol_file = (
                 f"{config.get('DHAN.SYMBOLCODES')}/{dt.datetime.today().strftime('%Y%m%d')}_symbols.csv"
             )
-            filtered = df[["long_symbol", "LotSize", "SecurityId", "Exch", "ExchSeg", "TickSize"]]
+            filtered = df[["long_symbol", "LotSize", "SecurityId", "Exch", "ExchSeg", "InstrumentName", "TickSize"]]
             filtered.to_csv(dest_symbol_file, index=False)
 
         return df
@@ -490,7 +497,7 @@ class Dhan(BrokerBase):
             codes["SecurityId"] = pd.to_numeric(codes["SecurityId"], errors="coerce")
             codes = codes.dropna(subset=["long_symbol", "SecurityId"])
 
-            # Build exchange_mappings keyed by single-char exchange (N / B / M)
+            # NCO remains distinct from NSE cash/F&O; broker security IDs are segment-scoped.
             self.exchange_mappings = {}
             for exchange, group in codes.groupby("Exch"):
                 self.exchange_mappings[exchange] = {
@@ -498,6 +505,7 @@ class Dhan(BrokerBase):
                     "contractsize_map": dict(zip(group["long_symbol"], group["LotSize"])),
                     "exchange_map": dict(zip(group["long_symbol"], group["Exch"])),
                     "exchangetype_map": dict(zip(group["long_symbol"], group["ExchSeg"])),
+                    "instrument_map": dict(zip(group["long_symbol"], group.get("InstrumentName", ""))),
                     "contracttick_map": dict(zip(group["long_symbol"], group["TickSize"] / 100)),
                     "symbol_map_reversed": dict(zip(group["SecurityId"].astype(int), group["long_symbol"])),
                 }
@@ -1278,9 +1286,10 @@ class Dhan(BrokerBase):
         )
 
     def _resolve_symbol_lookup(self, long_symbol: str, exchange: Optional[str] = None):
-        preferred = exchange[0].upper() if exchange else None
+        exchange_key = str(exchange or "").strip().upper()
+        preferred = "NCO" if exchange_key == "NCO" else (exchange_key[0] if exchange_key else None)
         search_order = [preferred] if preferred else []
-        search_order.extend([ex for ex in ("N", "B", "M") if ex not in search_order])
+        search_order.extend([ex for ex in ("N", "B", "M", "NCO") if ex not in search_order])
 
         for exch_char in search_order:
             exchange_data = self.exchange_mappings.get(exch_char, {})
@@ -1292,7 +1301,7 @@ class Dhan(BrokerBase):
     def _exch_char_to_seg(self, long_symbol: str, exchange: str) -> str:
         """Return Dhan SDK exchange segment string."""
         try:
-            exch_char = exchange[0].upper()
+            exch_char = str(exchange or "").strip().upper()
             seg = (
                 self.exchange_mappings.get(exch_char, {})
                 .get("exchangetype_map", {})
@@ -1302,6 +1311,8 @@ class Dhan(BrokerBase):
                 return seg
             if "_IND___" in long_symbol:
                 return dhanhq_sdk.INDEX
+            if exch_char == "NCO":
+                return "NSE_COMM"
             if "_FUT_" in long_symbol or "_OPT_" in long_symbol:
                 return dhanhq_sdk.MCX if exch_char == "M" else (dhanhq_sdk.BSE_FNO if exch_char == "B" else dhanhq_sdk.NSE_FNO)
             if exch_char == "B":
@@ -1318,8 +1329,9 @@ class Dhan(BrokerBase):
         exchange=lambda x: isinstance(x, str) and len(x.strip()) > 0,
     )
     def map_exchange_for_api(self, long_symbol, exchange) -> str:
-        """Return single-char exchange code (N/B/M) for API calls."""
-        return exchange[0].upper()
+        """Return the internal exchange mapping key for API calls."""
+        exchange_key = str(exchange).strip().upper()
+        return "NCO" if exchange_key == "NCO" else exchange_key[0]
 
     @log_execution_time
     @validate_inputs(
@@ -1327,7 +1339,9 @@ class Dhan(BrokerBase):
         exchange=lambda x: isinstance(x, str) and len(x.strip()) > 0,
     )
     def map_exchange_for_db(self, long_symbol, exchange) -> str:
-        """Return full exchange name for DB (NSE/BSE/MCX)."""
+        """Return the internal DB exchange code."""
+        if str(exchange).strip().upper() == "NCO":
+            return "NCO"
         c = exchange[0].upper()
         return {"N": "NSE", "B": "BSE", "M": "MCX"}.get(c) or exchange
 
@@ -1936,10 +1950,15 @@ class Dhan(BrokerBase):
                     exchange=exchange, symbol=long_symbol, as_of=date_end
                 )
 
-                # Determine instrument_type from exchange_segment
+                # Dhan's commodity contracts use FUTCOM/OPTFUT, not equity F&O types.
                 _INDEX_UNDERLYINGS = ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "SENSEX")
                 symbol_upper = str(long_symbol).upper()
-                if "_OPT_" in symbol_upper:
+                instrument_name = self.exchange_mappings.get(str(exch_char), {}).get("instrument_map", {}).get(long_symbol)
+                if instrument_name in {"FUTCOM", "OPTFUT", "FUTIDX", "OPTIDX"}:
+                    instrument_type = instrument_name
+                elif exchange_segment == "NSE_COMM":
+                    instrument_type = "OPTFUT" if "_OPT_" in symbol_upper else "FUTCOM"
+                elif "_OPT_" in symbol_upper:
                     is_index_derivative = symbol_upper.startswith(_INDEX_UNDERLYINGS)
                     instrument_type = "OPTIDX" if is_index_derivative else "OPTSTK"
                 elif "_FUT_" in symbol_upper:
@@ -2502,6 +2521,11 @@ class Dhan(BrokerBase):
             if self._is_process_shutting_down():
                 trading_logger.log_info("Skipping Dhan streaming start during interpreter shutdown")
                 return
+
+            if str(exchange).strip().upper() == "NCO":
+                raise MarketDataError(
+                    "Dhan NSE Commodity streaming is unavailable: the installed Dhan SDK has no NSE_COMM feed segment"
+                )
 
             def _build_instruments(sym_list):
                 instruments = []
