@@ -1080,7 +1080,7 @@ class FivePaisa(BrokerBase):
             if self.api is None:
                 raise BrokerConnectionError("FivePaisa API not connected")
 
-            exch_key = str(exchange or "").upper()[0]
+            exch_key = self.map_exchange_for_api(combo_symbol, exchange)
             if exch_key not in self.exchange_mappings:
                 raise MarginError(f"Exchange {exchange!r} not loaded in symbol map")
 
@@ -2749,12 +2749,15 @@ class FivePaisa(BrokerBase):
                 else:
                     try:
                         long_symbol = order.long_symbol
-                        exch = self.exchange_mappings[order.exchange]["exchange_map"].get(long_symbol)
+                        mapping = self.exchange_mappings[order.exchange]
+                        exch = mapping["exchange_map"].get(long_symbol, _api_exchange_from_internal(order.exchange))
                         req_list_ = [
                             {
                                 "Exch": exch,
                                 "ExchOrderID": order.exch_order_id,
-                                "ExchType": order.exchange_segment,
+                                "ExchType": mapping.get("exchangetype_map", {}).get(
+                                    long_symbol, order.exchange_segment
+                                ),
                                 "ScripCode": order.scrip_code,
                             }
                         ]
@@ -4324,7 +4327,10 @@ class FivePaisa(BrokerBase):
                         key = (exch_for_symbol, scrip_code)
                         if key not in added:
                             added.add(key)
-                            req_list.append({"Exch": exch_for_symbol, "ExchType": exch_type, "ScripCode": scrip_code})
+                            api_exchange = self.exchange_mappings[exch_for_symbol].get("exchange_map", {}).get(
+                                long_symbol, _api_exchange_from_internal(exch_for_symbol)
+                            )
+                            req_list.append({"Exch": api_exchange, "ExchType": exch_type, "ScripCode": scrip_code})
 
                     for symbol in symbols:
                         if "?" in symbol:
