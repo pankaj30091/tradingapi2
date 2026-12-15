@@ -46,6 +46,7 @@ def test_dhan_basket_margin_retries_one_failed_response():
     with (
         patch("tradingapi.utils.get_price", return_value=quote),
         patch("tradingapi.dhan.time.sleep"),
+        patch("tradingapi.dhan.trading_logger.log_info") as log_info,
     ):
         margin = broker.get_margin_requirement(
             "SENSEX_OPT_20261210_CALL_84400?-200",
@@ -57,3 +58,4 @@ def test_dhan_basket_margin_retries_one_failed_response():
     assert margin == 123456.0
     assert len(posts) == 2
     assert posts[0] == posts[1]
+    log_info.assert_called_once()

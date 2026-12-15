@@ -989,7 +989,7 @@ class Dhan(BrokerBase):
                 failure_details["http_status"] = getattr(response, "status_code", None)
                 failure_details["response_body"] = str(getattr(response, "text", ""))[:2000]
                 if attempt < 2:
-                    trading_logger.log_warning(
+                    trading_logger.log_info(
                         "Dhan basket margin request failed; retrying once",
                         {
                             "attempt": attempt,
@@ -1220,19 +1220,33 @@ class Dhan(BrokerBase):
             payload["interval"] = interval
             url = self.api.base_url + "/charts/intraday"
 
-        self._wait_for_historical_rate_limit()
-        self._audit_dhan_call("historical", {
-            "symbol": symbol or "",
-            "security_id": security_id,
-            "interval": periodicity,
-            "from_date": from_date,
-            "to_date": to_date,
-        })
-        response = self.api.session.post(url, headers=self.api.header, timeout=self.api.timeout, data=json.dumps(payload))
-        parsed = self.api._parse_response(response)
-        if parsed.get("status") != "success":
+        for attempt in range(1, 3):
+            self._wait_for_historical_rate_limit()
+            self._audit_dhan_call("historical", {
+                "symbol": symbol or "",
+                "security_id": security_id,
+                "interval": periodicity,
+                "from_date": from_date,
+                "to_date": to_date,
+            })
+            response = self.api.session.post(
+                url, headers=self.api.header, timeout=self.api.timeout, data=json.dumps(payload)
+            )
+            parsed = self.api._parse_response(response)
+            if parsed.get("status") == "success":
+                return parsed
+
             parsed["http_status"] = response.status_code
             parsed["response_body"] = response.text[:1000].strip()
+            if attempt == 1 and response.status_code in {502, 503, 504}:
+                trading_logger.log_info(
+                    "Dhan historical request failed transiently; retrying once",
+                    {"symbol": symbol or "", "http_status": response.status_code},
+                )
+                time.sleep(0.5)
+                continue
+            return parsed
+
         return parsed
 
     def _persist_order_to_redis(self, order: Order, side_hint: Optional[str] = None) -> None:

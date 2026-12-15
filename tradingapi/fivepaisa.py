@@ -393,6 +393,7 @@ class FivePaisa(BrokerBase):
             self._stream_reconnect_active = False
             self._suppress_stream_reconnect = False
             self._last_stream_tick_ts = 0.0
+            self._stream_ext_callback: Optional[Callable[[Price], Any]] = None
 
             trading_logger.log_info(
                 "FivePaisa broker initialized", {"broker_type": "FivePaisa", "config_keys": list(kwargs.keys())}
@@ -3838,6 +3839,9 @@ class FivePaisa(BrokerBase):
                 context = create_error_context(symbols=symbols)
                 raise ValidationError("Symbols list cannot be empty", context)
 
+            if ext_callback is not None:
+                self._stream_ext_callback = ext_callback
+
             try:
                 mapped_exchange = self.map_exchange_for_api(symbols[0], exchange)
             except Exception as e:
@@ -3987,16 +3991,18 @@ class FivePaisa(BrokerBase):
                             price = map_to_price(tick_data)
                             if price is not None:
                                 self._last_stream_tick_ts = time.time()
-                            if price is not None and ext_callback:
-                                ext_callback(price)
+                            callback = ext_callback or self._stream_ext_callback
+                            if price is not None and callback:
+                                callback(price)
                     elif isinstance(json_data, dict):
                         if not is_market_feed_payload(json_data):
                             return
                         price = map_to_price(json_data)
                         if price is not None:
                             self._last_stream_tick_ts = time.time()
-                        if price is not None and ext_callback:
-                            ext_callback(price)
+                        callback = ext_callback or self._stream_ext_callback
+                        if price is not None and callback:
+                            callback(price)
                 except Exception as e:
                     trading_logger.log_error("Error processing WebSocket message", e, {"ws_message": message})
 

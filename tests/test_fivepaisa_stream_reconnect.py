@@ -68,6 +68,7 @@ def _make_broker(api, fresh_login):
     broker._stream_reconnect_active = False
     broker._suppress_stream_reconnect = False
     broker._last_stream_tick_ts = time.time() - 1
+    broker._stream_ext_callback = None
     broker._fp_susertoken_path = "/tmp/fivepaisa-token"
     broker._fp_restore_session_from_token = lambda _path: True
     broker._fp_fresh_login = fresh_login
@@ -133,3 +134,29 @@ def test_reconnect_waits_for_startup_and_coalesces_queued_callers():
             "symbols": [{"Exch": "N", "ExchType": "C", "ScripCode": 1}],
         },
     ]
+
+
+def test_reconnect_from_unsubscribe_keeps_price_callback():
+    connect_started = threading.Event()
+    allow_connect = threading.Event()
+    allow_connect.set()
+    stop_stream = threading.Event()
+    api = _DelayedStreamingApi(connect_started, allow_connect, stop_stream)
+    broker = _make_broker(api, lambda _path: None)
+    received = []
+
+    with patch.object(fivepaisa_module.config, "get", return_value="/tmp/fivepaisa-token"):
+        broker.start_quotes_streaming("s", ["TEST", "TEST2"], received.append, exchange="NSE")
+        assert [price.symbol for price in received] == ["TEST"]
+
+        api.ws.sock.connected = False
+        received.clear()
+        broker.start_quotes_streaming("u", ["TEST2"], None, exchange="NSE")
+
+    stop_stream.set()
+    if broker.subscribe_thread is not None:
+        broker.subscribe_thread.join(timeout=2)
+
+    assert api.connect_calls == 2
+    assert broker.subscribed_symbols == ["TEST"]
+    assert [price.symbol for price in received] == ["TEST"]
