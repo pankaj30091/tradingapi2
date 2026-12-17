@@ -2468,7 +2468,7 @@ class FivePaisa(BrokerBase):
                             reason = str(fivepaisa_order.Reason.iloc[0] if "Reason" in fivepaisa_order.columns else "")
                             exch_id = fivepaisa_order.ExchOrderID.iloc[0]
                             if (
-                                fivepaisa_order.OrderStatus.str.lower().str.contains("rejected").iloc[0] is True
+                                bool(fivepaisa_order.OrderStatus.str.lower().str.contains("rejected").iloc[0])
                                 or is_broker_side_terminal_order(exch_id, reason or order.message)
                             ):
                                 if resolve_terminal:
