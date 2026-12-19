@@ -111,6 +111,25 @@ def _historical_exchange_candidates(exchange: str) -> List[str]:
     ]
     return list(dict.fromkeys(item for item in ordered if item in {"MCX", "NCO"})) or ["MCX", "NCO"]
 
+
+def _broker_has_historical_symbol(broker: BrokerBase, symbol: str, exchange: str) -> bool:
+    """Use loaded broker symbology to avoid probing a venue that lacks a symbol."""
+    mappings = getattr(broker, "exchange_mappings", None)
+    if not isinstance(mappings, dict) or not mappings:
+        return True
+    keys = {"MCX": ("M", "MCX"), "NCO": ("NCO", "NSE_COMM")}.get(str(exchange).upper(), (str(exchange).upper(),))
+    available = False
+    for key in keys:
+        mapping = mappings.get(key)
+        if not isinstance(mapping, dict):
+            continue
+        symbol_map = mapping.get("symbol_map")
+        if isinstance(symbol_map, dict):
+            available = True
+            if symbol in symbol_map:
+                return True
+    return not available
+
 empty_trades = pd.DataFrame(
     {
         "symbol": pd.Series(dtype="object"),
@@ -4386,6 +4405,7 @@ def get_historical_data(
     # Direct broker path (no HDS)
     # ------------------------------------------------------------------ #
     exchange_candidates = _historical_exchange_candidates(exchange)
+    auto_exchange = str(exchange).strip().upper() in {"AUTO", "COMMODITY", "COMMODITIES"}
     if not hds:
         last_exc: Optional[Exception] = None
         had_candidates = False
@@ -4393,7 +4413,9 @@ def get_historical_data(
             exchange_upper = str(effective_exchange).strip().upper()
             candidates = [
                 b for b in brokers
-                if b.is_connected() and broker_supports_market_data_exchange(b.broker, exchange_upper)
+                if b.is_connected()
+                and broker_supports_market_data_exchange(b.broker, exchange_upper)
+                and (not auto_exchange or _broker_has_historical_symbol(b, symbol, exchange_upper))
             ]
             if not candidates:
                 continue
