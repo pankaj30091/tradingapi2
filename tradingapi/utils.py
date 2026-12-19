@@ -4397,6 +4397,10 @@ def get_historical_data(
       "read"  — skip cache read, fetch from broker, write result to cache
       "write" — use cached data if available, do not write result to cache
       "both"  — skip cache read and write entirely
+
+    exchange defaults to "NSE" for backward compatibility.  Pass "AUTO" (or
+    "COMMODITY") for commodity symbols to select the configured exchange from
+    the broker's loaded symbol mappings, preferring MCX and falling back to NCO.
     """
     if isinstance(brokers, BrokerBase):
         brokers = [brokers]
