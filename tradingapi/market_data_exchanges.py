@@ -8,8 +8,8 @@ from .broker_base import Brokers
 from tradingapi import trading_logger
 
 _BUILTIN_MARKET_DATA_EXCHANGES_BY_BROKER: dict[str, frozenset[str]] = {
-    "DHAN": frozenset({"NSE", "BSE"}),
-    "FIVEPAISA": frozenset({"NSE", "BSE", "MCX"}),
+    "DHAN": frozenset({"NSE", "BSE", "MCX", "NCO"}),
+    "FIVEPAISA": frozenset({"NSE", "BSE", "MCX", "NCO"}),
     "SHOONYA": frozenset({"NSE", "BSE", "MCX"}),
     "INTERACTIVEBROKERS": frozenset({"US", "NSE"}),
 }

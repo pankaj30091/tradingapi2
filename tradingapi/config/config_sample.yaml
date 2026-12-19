@@ -5,6 +5,9 @@ tz: "Asia/Kolkata"
 datapath: "/path/to/data"
 market_open_time: "09:15:00"
 market_close_time: "15:30:00" # Backward-compatible fallback
+historical:
+  commodity_exchange_preference: MCX
+  commodity_exchange_fallback: NCO
 market_hours:
   - effective_date: "2026-08-03"
     exchanges:
@@ -61,7 +64,7 @@ commissions:
     file: "commissions_20241216.yaml"
 
 FIVEPAISA:
-  EXCHANGES: [NSE, BSE, MCX]
+  EXCHANGES: [NSE, BSE, MCX, NCO]
   USE_PROXY: false
   USE_PROXY_SYMBOL_DOWNLOAD: false
   APP_NAME:
@@ -133,7 +136,7 @@ ICICIDIRECT:
 #   ... (same keys as ICICIDIRECT above)
 
 DHAN:
-  EXCHANGES: [NSE, BSE]
+  EXCHANGES: [NSE, BSE, MCX, NCO]
   USE_PROXY: false
   USE_PROXY_SYMBOL_DOWNLOAD: false
   CLIENT_ID:
@@ -150,7 +153,7 @@ DHAN:
 # Additional DHAN accounts (optional). Name can be anything; pass as account= to Dhan().
 # Example: dh2 = Dhan(account="DHAN_ACCOUNT2"); dh2.connect(redis_db=5)
 DHAN_ACCOUNT2:
-  EXCHANGES: [NSE, BSE]
+  EXCHANGES: [NSE, BSE, MCX, NCO]
   USE_PROXY: false
   USE_PROXY_SYMBOL_DOWNLOAD: false
   CLIENT_ID:

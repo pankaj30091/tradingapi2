@@ -94,6 +94,23 @@ pubsub = mds_history.pubsub()
 hds_redis = redis.Redis(db=3, encoding="utf-8", decode_responses=True)
 _hds_rr_state = [0]  # round-robin counter for broker selection in get_historical_data
 
+_COMMODITY_EXCHANGE_ALIASES = {"MCX": "MCX", "M": "MCX", "NCO": "NCO", "NSE_COMM": "NCO"}
+
+
+def _historical_exchange_candidates(exchange: str) -> List[str]:
+    """Return the configured exchange order for automatic commodity history."""
+    requested = str(exchange or "").strip().upper()
+    if requested not in {"AUTO", "COMMODITY", "COMMODITIES"}:
+        return [exchange]
+
+    preference = str(config.get("historical.commodity_exchange_preference", "MCX")).strip().upper()
+    fallback = str(config.get("historical.commodity_exchange_fallback", "NCO")).strip().upper()
+    ordered = [
+        _COMMODITY_EXCHANGE_ALIASES.get(preference, preference),
+        _COMMODITY_EXCHANGE_ALIASES.get(fallback, fallback),
+    ]
+    return list(dict.fromkeys(item for item in ordered if item in {"MCX", "NCO"})) or ["MCX", "NCO"]
+
 empty_trades = pd.DataFrame(
     {
         "symbol": pd.Series(dtype="object"),
@@ -4368,91 +4385,112 @@ def get_historical_data(
     # ------------------------------------------------------------------ #
     # Direct broker path (no HDS)
     # ------------------------------------------------------------------ #
+    exchange_candidates = _historical_exchange_candidates(exchange)
     if not hds:
-        exchange_upper = str(exchange).strip().upper()
-        candidates = [
-            b for b in brokers
-            if b.is_connected() and broker_supports_market_data_exchange(b.broker, exchange_upper)
-        ]
-        if not candidates:
+        last_exc: Optional[Exception] = None
+        had_candidates = False
+        for effective_exchange in exchange_candidates:
+            exchange_upper = str(effective_exchange).strip().upper()
+            candidates = [
+                b for b in brokers
+                if b.is_connected() and broker_supports_market_data_exchange(b.broker, exchange_upper)
+            ]
+            if not candidates:
+                continue
+            had_candidates = True
+            n = len(candidates)
+            start = _hds_rr_state[0] % n
+            _hds_rr_state[0] += 1
+            ordered = candidates[start:] + candidates[:start]
+            exchange_error: Optional[Exception] = None
+            for broker in ordered[:max_attempts]:
+                try:
+                    result = broker.get_historical(
+                        symbol,
+                        date_start,
+                        date_end,
+                        exchange=effective_exchange,
+                        periodicity=periodicity,
+                        refresh_mapping=refresh_mapping,
+                    )
+                    if result and any(len(v) > 0 for v in result.values()):
+                        return result
+                    trading_logger.log_info(
+                        "get_historical_data: empty result; trying configured exchange fallback",
+                        {"symbol": symbol, "exchange": effective_exchange, "periodicity": periodicity},
+                    )
+                except Exception as e:
+                    last_exc = e
+                    exchange_error = e
+                    trading_logger.log_info(
+                        f"get_historical_data: {broker.broker.name} raised {type(e).__name__}, trying next broker",
+                        {"symbol": symbol, "exchange": effective_exchange, "error": str(e)},
+                    )
+            if exchange_error is not None:
+                break
+        if not had_candidates:
             raise MarketDataError(
                 f"No connected broker supports exchange {exchange} for get_historical_data",
                 {"symbol": symbol, "exchange": exchange},
             )
-        n = len(candidates)
-        start = _hds_rr_state[0] % n
-        _hds_rr_state[0] += 1
-        ordered = candidates[start:] + candidates[:start]
-        last_exc: Optional[Exception] = None
-        for broker in ordered[:max_attempts]:
-            try:
-                result = broker.get_historical(
-                    symbol,
-                    date_start,
-                    date_end,
-                    exchange=exchange,
-                    periodicity=periodicity,
-                    refresh_mapping=refresh_mapping,
-                )
-                if result and any(len(v) > 0 for v in result.values()):
-                    return result
-                trading_logger.log_info(
-                    f"get_historical_data: empty result from {broker.broker.name}, trying next broker",
-                    {"symbol": symbol, "exchange": exchange, "periodicity": periodicity},
-                )
-            except Exception as e:
-                last_exc = e
-                trading_logger.log_info(
-                    f"get_historical_data: {broker.broker.name} raised {type(e).__name__}, trying next broker",
-                    {"symbol": symbol, "exchange": exchange, "error": str(e)},
-                )
         raise MarketDataError(
-            f"get_historical_data: all {min(max_attempts, n)} broker attempts failed for {symbol}~{exchange}",
+            f"get_historical_data: all exchange/broker attempts failed for {symbol}~{exchange}",
             {"symbol": symbol, "exchange": exchange, "periodicity": periodicity, "last_error": str(last_exc)},
         )
 
     # ------------------------------------------------------------------ #
     # HDS path — route through Redis pub/sub
     # ------------------------------------------------------------------ #
-    request_id = str(uuid.uuid4())
-    response_channel = f"hds_response:{request_id}"
-    r_hds = redis.Redis(host=redis_host, port=redis_port, db=redis_db, encoding="utf-8", decode_responses=True)
-    ps = r_hds.pubsub()
-    ps.subscribe(response_channel)
-    request = {
-        "symbol": symbol,
-        "exchange": exchange,
-        "periodicity": periodicity,
-        "date_start": date_start if isinstance(date_start, str) else (
-            date_start.isoformat() if hasattr(date_start, "isoformat") else str(date_start)
-        ),
-        "date_end": date_end if isinstance(date_end, str) else (
-            date_end.isoformat() if hasattr(date_end, "isoformat") else str(date_end)
-        ),
-        "refresh_mapping": refresh_mapping,
-        "bypass_cache": bypass_cache,
-        "max_attempts": max_attempts,
-        "response_channel": response_channel,
-    }
-    r_hds.publish("historical_data_requests", json.dumps(request))
-    deadline = time.time() + timeout
-    try:
-        while time.time() < deadline:
-            msg = ps.get_message(ignore_subscribe_messages=True, timeout=1.0)
-            if msg and msg["type"] == "message":
-                response = json.loads(msg["data"])
-                if response.get("status") == "error":
-                    raise MarketDataError(
-                        f"HDS error for {symbol}~{exchange}: {response.get('error', 'unknown')}",
-                        {"symbol": symbol, "exchange": exchange, "periodicity": periodicity},
-                    )
-                return _deserialize_historical(response.get("data", {}))
-    finally:
-        ps.unsubscribe(response_channel)
-        ps.close()
-        r_hds.close()
+    for effective_exchange in exchange_candidates:
+        request_id = str(uuid.uuid4())
+        response_channel = f"hds_response:{request_id}"
+        r_hds = redis.Redis(host=redis_host, port=redis_port, db=redis_db, encoding="utf-8", decode_responses=True)
+        ps = r_hds.pubsub()
+        ps.subscribe(response_channel)
+        request = {
+            "symbol": symbol,
+            "exchange": effective_exchange,
+            "periodicity": periodicity,
+            "date_start": date_start if isinstance(date_start, str) else (
+                date_start.isoformat() if hasattr(date_start, "isoformat") else str(date_start)
+            ),
+            "date_end": date_end if isinstance(date_end, str) else (
+                date_end.isoformat() if hasattr(date_end, "isoformat") else str(date_end)
+            ),
+            "refresh_mapping": refresh_mapping,
+            "bypass_cache": bypass_cache,
+            "max_attempts": max_attempts,
+            "response_channel": response_channel,
+        }
+        r_hds.publish("historical_data_requests", json.dumps(request))
+        deadline = time.time() + timeout
+        received_response = False
+        try:
+            while time.time() < deadline:
+                msg = ps.get_message(ignore_subscribe_messages=True, timeout=1.0)
+                if msg and msg["type"] == "message":
+                    received_response = True
+                    response = json.loads(msg["data"])
+                    if response.get("status") == "error":
+                        raise MarketDataError(
+                            f"HDS error for {symbol}~{effective_exchange}: {response.get('error', 'unknown')}",
+                            {"symbol": symbol, "exchange": effective_exchange, "periodicity": periodicity},
+                        )
+                    result = _deserialize_historical(response.get("data", {}))
+                    if result and any(len(v) > 0 for v in result.values()):
+                        return result
+                    break
+        finally:
+            ps.unsubscribe(response_channel)
+            ps.close()
+            r_hds.close()
+        if not received_response:
+            raise MarketDataError(
+                f"HDS timeout ({timeout}s) waiting for {symbol}~{effective_exchange} {periodicity}",
+                {"symbol": symbol, "exchange": effective_exchange, "periodicity": periodicity},
+            )
     raise MarketDataError(
-        f"HDS timeout ({timeout}s) waiting for {symbol}~{exchange} {periodicity}",
+        f"HDS returned no historical data for {symbol}~{exchange} {periodicity}",
         {"symbol": symbol, "exchange": exchange, "periodicity": periodicity},
     )
 

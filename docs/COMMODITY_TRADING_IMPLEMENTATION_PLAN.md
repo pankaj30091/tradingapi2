@@ -15,6 +15,9 @@ Add segment-safe commodity trading to `tradingapi2`. Use internal exchange codes
 2. Keep a common long-symbol format. Store exchange and segment in mappings, rather than changing symbols to encode a venue.
 3. Do not submit a live NCO order unless that broker's capability and the account entitlement are both confirmed.
 4. Commodity sessions, holidays, freeze quantities, tick sizes, lots, and delivery/expiry constraints are independent of cash and equity F&O.
+5. Historical collection may use `exchange="AUTO"` (or `"COMMODITY"`) to try the globally configured commodity exchange preference, then its fallback, when the preferred request returns no bars. Explicit exchange requests remain unchanged.
+
+The global defaults are `historical.commodity_exchange_preference: MCX` and `historical.commodity_exchange_fallback: NCO`. The selected venue is the exchange sent to the broker or historical-data server; the public `long_symbol` remains unchanged.
 
 ## Delivery sequence
 
