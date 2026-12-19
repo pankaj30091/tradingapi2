@@ -4,6 +4,7 @@ from tradingapi.dhan import (
     Dhan,
     _build_dhan_long_symbol,
     _normalize_dhan_segment,
+    _segment_to_feed_code,
     _segment_to_exchange_char,
 )
 
@@ -13,6 +14,7 @@ def test_dhan_nse_commodity_keeps_a_distinct_segment_and_exchange():
     assert _segment_to_exchange_char("NSE_COMM", "NSE") == "NCO"
     assert _normalize_dhan_segment("M", "MCX", "FUTCOM") == "MCX_COMM"
     assert _segment_to_exchange_char("MCX_COMM", "MCX") == "M"
+    assert _segment_to_feed_code("MCX_COMM") == 5
 
 
 def test_dhan_commodity_option_symbol_uses_date_first_trading_symbol():
