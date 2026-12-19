@@ -34,7 +34,7 @@ Add segment-safe commodity trading to `tradingapi2`. Use internal exchange codes
 
 - Add segment-aware order, margin, position, trade, and order-reconciliation flows.
 - Validate in paper mode, then run an explicitly authorized one-contract live smoke test per supported product type.
-- Current live result (2026-12-19): quote and streaming worked for `GOLD_OPT_20270129_CALL_168500` (security ID 121601), but Dhan rejected both quantity `1` and `1000` with `DH-905 Invalid Quantity`; no broker order ID was created. Treat NCO order execution as broker-blocked until Dhan corrects its master/OMS contract metadata. Do not infer a quantity conversion from `SEM_LOT_UNITS=1`.
+- Current live result (2026-12-19 holiday): quote and streaming worked for `GOLD_OPT_20270129_CALL_168500` (security ID 121601), while quantity `1` and `1000` order probes returned `DH-905 Invalid Quantity`; no broker order ID was created. This is not sufficient to classify NCO execution as unsupported because the market was closed and Dhan's master specifies `SEM_LOT_UNITS=1`. Retest quantity `1` in an open session before changing lot handling.
 
 ### 4. 5paisa NCO support
 
