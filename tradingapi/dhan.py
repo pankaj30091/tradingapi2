@@ -963,15 +963,14 @@ class Dhan(BrokerBase):
                 if price is None:
                     raise MarginError(f"No usable market price found for {long_symbol}")
 
-                api_segment = _dhan_market_data_segment(exchange_segment)
-                if api_segment in (dhanhq_sdk.NSE_FNO, dhanhq_sdk.BSE_FNO, dhanhq_sdk.MCX):
+                if exchange_segment in (dhanhq_sdk.NSE_FNO, dhanhq_sdk.BSE_FNO, dhanhq_sdk.MCX, "NSE_COMM"):
                     product_type = dhanhq_sdk.MARGIN
                 else:
                     product_type = dhanhq_sdk.CNC
 
                 scripts.append(
                     {
-                        "exchangeSegment": str(api_segment).upper(),
+                        "exchangeSegment": str(exchange_segment).upper(),
                         "transactionType": dhanhq_sdk.BUY if net_qty > 0 else dhanhq_sdk.SELL,
                         "quantity": abs(int(net_qty)),
                         "productType": str(product_type).upper(),
@@ -1415,10 +1414,9 @@ class Dhan(BrokerBase):
 
             # Dhan uses MARGIN for carry-forward derivatives; CNC is only for delivery equities.
             exchange_segment = self._exch_char_to_seg(order.long_symbol, order.exchange)
-            api_segment = _dhan_market_data_segment(exchange_segment)
             if order.is_intraday:
                 dhan_product = dhanhq_sdk.INTRA
-            elif api_segment in (dhanhq_sdk.NSE_FNO, dhanhq_sdk.BSE_FNO, dhanhq_sdk.MCX):
+            elif exchange_segment in (dhanhq_sdk.NSE_FNO, dhanhq_sdk.BSE_FNO, dhanhq_sdk.MCX, "NSE_COMM"):
                 dhan_product = dhanhq_sdk.MARGIN
             else:
                 dhan_product = dhanhq_sdk.CNC
@@ -1438,7 +1436,7 @@ class Dhan(BrokerBase):
                 try:
                     payload = dict(
                         security_id=str(order.scrip_code),
-                        exchange_segment=api_segment,
+                        exchange_segment=exchange_segment,
                         transaction_type=dhan_transaction,
                         quantity=int(order.quantity),
                         order_type=dhan_order_type,

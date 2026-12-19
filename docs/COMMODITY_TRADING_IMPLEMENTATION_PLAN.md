@@ -6,7 +6,7 @@ Add segment-safe commodity trading to `tradingapi2`. Use internal exchange codes
 
 ## Current broker status
 
-- Dhan publishes NSE commodities as `NSE` / segment `M`. Its market-data, websocket, margin, and order APIs route those security IDs through `NSE_FNO`; NCO remains distinct internally.
+- Dhan publishes NSE commodities as `NSE` / segment `M`. Quote, historical, and websocket APIs route those security IDs through `NSE_FNO`; order and margin APIs require `NSE_COMM`. NCO remains distinct internally.
 - 5paisa documents NSE Commodity as `Exch=N`, `ExchType=Y` (and BSE Commodity as `B/Y`). Its public master may lag those contracts, so master refresh must retain `Y` rows when published.
 
 ## Design rules
@@ -34,7 +34,7 @@ Add segment-safe commodity trading to `tradingapi2`. Use internal exchange codes
 
 - Add segment-aware order, margin, position, trade, and order-reconciliation flows.
 - Validate in paper mode, then run an explicitly authorized one-contract live smoke test per supported product type.
-- Current live result (2026-12-19 holiday): quote and streaming worked for `GOLD_OPT_20270129_CALL_168500` (security ID 121601), while quantity `1` and `1000` order probes returned `DH-905 Invalid Quantity`; no broker order ID was created. This is not sufficient to classify NCO execution as unsupported because the market was closed and Dhan's master specifies `SEM_LOT_UNITS=1`. Retest quantity `1` in an open session before changing lot handling.
+- Current live result (2026-12-19 holiday): quote and streaming worked for `GOLD_OPT_20270129_CALL_168500` (security ID 121601). An order sent through the market-data segment `NSE_FNO` returned `DH-905 Invalid Quantity`; the same quantity `1` order sent through `NSE_COMM` returned the expected `DH-906 Market is Closed`. No broker order ID was created. Retest quantity `1` in an open session before changing lot handling.
 
 ### 4. 5paisa NCO support
 

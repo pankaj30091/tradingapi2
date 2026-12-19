@@ -69,7 +69,7 @@ def test_dhan_nco_execution_responses_fall_back_from_nse_fno_to_nco():
     assert result.iloc[0] == "GOLD_OPT_20270129_CALL_168500"
 
 
-def test_dhan_nco_order_uses_nse_fno_wire_segment_and_margin_product():
+def test_dhan_nco_order_uses_nse_comm_execution_segment_and_margin_product():
     broker = Dhan.__new__(Dhan)
     broker.broker = Brokers.DHAN
     broker.exchange_mappings = {
@@ -96,5 +96,5 @@ def test_dhan_nco_order_uses_nse_fno_wire_segment_and_margin_product():
     with pytest.raises(OrderError, match="expected test rejection"):
         broker.place_order(order)
 
-    assert captured["exchange_segment"] == "NSE_FNO"
+    assert captured["exchange_segment"] == "NSE_COMM"
     assert captured["product_type"] == "MARGIN"
