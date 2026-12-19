@@ -163,8 +163,18 @@ def _segment_to_exchange_char(segment: Any, exchange: Any = None) -> str:
 
 
 def _segment_to_feed_code(segment: Any) -> int:
+    # Dhan's master labels NSE Commodity as NSE_COMM, but its market-data
+    # endpoints and websocket route those security IDs through NSE_FNO.
+    if str(segment or "").strip().upper() == "NSE_COMM":
+        return _segment_to_feed_code(dhanhq_sdk.NSE_FNO)
     attr_name, default_value = _DHAN_FEED_SEGMENT_MAP.get(str(segment or "").strip().upper(), ("NSE", 1))
     return int(getattr(MarketFeed, attr_name, default_value))
+
+
+def _dhan_market_data_segment(segment: Any) -> str:
+    """Translate Dhan master segments to the market-data API's wire segments."""
+    normalized = str(segment or "").strip().upper()
+    return dhanhq_sdk.NSE_FNO if normalized == "NSE_COMM" else normalized
 
 
 def _clean_symbol(value: Any) -> str:
@@ -1954,10 +1964,10 @@ class Dhan(BrokerBase):
                 _INDEX_UNDERLYINGS = ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "SENSEX")
                 symbol_upper = str(long_symbol).upper()
                 instrument_name = self.exchange_mappings.get(str(exch_char), {}).get("instrument_map", {}).get(long_symbol)
-                if instrument_name in {"FUTCOM", "OPTFUT", "FUTIDX", "OPTIDX"}:
+                if exchange_segment == "NSE_COMM":
+                    instrument_type = "OPTSTK" if "_OPT_" in symbol_upper else "FUTSTK"
+                elif instrument_name in {"FUTCOM", "OPTFUT", "FUTIDX", "OPTIDX"}:
                     instrument_type = instrument_name
-                elif exchange_segment == "NSE_COMM":
-                    instrument_type = "OPTFUT" if "_OPT_" in symbol_upper else "FUTCOM"
                 elif "_OPT_" in symbol_upper:
                     is_index_derivative = symbol_upper.startswith(_INDEX_UNDERLYINGS)
                     instrument_type = "OPTIDX" if is_index_derivative else "OPTSTK"
@@ -1978,7 +1988,7 @@ class Dhan(BrokerBase):
                 try:
                     data = self._fetch_dhan_historical(
                         security_id=security_id,
-                        exchange_segment=exchange_segment,
+                        exchange_segment=_dhan_market_data_segment(exchange_segment),
                         instrument_type=instrument_type,
                         from_date=date_start_str,
                         to_date=date_end_str,
@@ -2197,11 +2207,12 @@ class Dhan(BrokerBase):
                 "security_id": security_id,
                 "exchange_segment": exchange_segment,
             })
-            out = self.api.quote_data(securities={exchange_segment: [int(security_id)]})
+            market_data_segment = _dhan_market_data_segment(exchange_segment)
+            out = self.api.quote_data(securities={market_data_segment: [int(security_id)]})
             if out and out.get("status") == "success":
                 response_data = out.get("data", {}) or {}
                 quote_root = response_data.get("data", response_data)
-                data = quote_root.get(exchange_segment, {}).get(str(security_id), {})
+                data = quote_root.get(market_data_segment, {}).get(str(security_id), {})
                 ohlc = data.get("ohlc", {})
                 market_feed.last = float(data.get("last_price", data.get("lastTradedPrice", float("nan"))) or float("nan"))
                 market_feed.high = float(ohlc.get("high", data.get("dayHigh", float("nan"))) or float("nan"))
@@ -2521,11 +2532,6 @@ class Dhan(BrokerBase):
             if self._is_process_shutting_down():
                 trading_logger.log_info("Skipping Dhan streaming start during interpreter shutdown")
                 return
-
-            if str(exchange).strip().upper() == "NCO":
-                raise MarketDataError(
-                    "Dhan NSE Commodity streaming is unavailable: the installed Dhan SDK has no NSE_COMM feed segment"
-                )
 
             def _build_instruments(sym_list):
                 instruments = []

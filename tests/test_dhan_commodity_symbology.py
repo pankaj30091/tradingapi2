@@ -3,6 +3,7 @@ import pandas as pd
 from tradingapi.dhan import (
     Dhan,
     _build_dhan_long_symbol,
+    _dhan_market_data_segment,
     _normalize_dhan_segment,
     _segment_to_feed_code,
     _segment_to_exchange_char,
@@ -15,6 +16,8 @@ def test_dhan_nse_commodity_keeps_a_distinct_segment_and_exchange():
     assert _normalize_dhan_segment("M", "MCX", "FUTCOM") == "MCX_COMM"
     assert _segment_to_exchange_char("MCX_COMM", "MCX") == "M"
     assert _segment_to_feed_code("MCX_COMM") == 5
+    assert _dhan_market_data_segment("NSE_COMM") == "NSE_FNO"
+    assert _segment_to_feed_code("NSE_COMM") == 2
 
 
 def test_dhan_commodity_option_symbol_uses_date_first_trading_symbol():
