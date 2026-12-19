@@ -172,7 +172,7 @@ def _segment_to_feed_code(segment: Any) -> int:
 
 
 def _dhan_market_data_segment(segment: Any) -> str:
-    """Translate Dhan master segments to the market-data API's wire segments."""
+    """Translate Dhan master segments to Dhan's API wire segments."""
     normalized = str(segment or "").strip().upper()
     return dhanhq_sdk.NSE_FNO if normalized == "NSE_COMM" else normalized
 
@@ -963,14 +963,15 @@ class Dhan(BrokerBase):
                 if price is None:
                     raise MarginError(f"No usable market price found for {long_symbol}")
 
-                if exchange_segment in (dhanhq_sdk.NSE_FNO, dhanhq_sdk.BSE_FNO, dhanhq_sdk.MCX):
+                api_segment = _dhan_market_data_segment(exchange_segment)
+                if api_segment in (dhanhq_sdk.NSE_FNO, dhanhq_sdk.BSE_FNO, dhanhq_sdk.MCX):
                     product_type = dhanhq_sdk.MARGIN
                 else:
                     product_type = dhanhq_sdk.CNC
 
                 scripts.append(
                     {
-                        "exchangeSegment": str(exchange_segment).upper(),
+                        "exchangeSegment": str(api_segment).upper(),
                         "transactionType": dhanhq_sdk.BUY if net_qty > 0 else dhanhq_sdk.SELL,
                         "quantity": abs(int(net_qty)),
                         "productType": str(product_type).upper(),
@@ -1414,9 +1415,10 @@ class Dhan(BrokerBase):
 
             # Dhan uses MARGIN for carry-forward derivatives; CNC is only for delivery equities.
             exchange_segment = self._exch_char_to_seg(order.long_symbol, order.exchange)
+            api_segment = _dhan_market_data_segment(exchange_segment)
             if order.is_intraday:
                 dhan_product = dhanhq_sdk.INTRA
-            elif exchange_segment in (dhanhq_sdk.NSE_FNO, dhanhq_sdk.BSE_FNO, dhanhq_sdk.MCX):
+            elif api_segment in (dhanhq_sdk.NSE_FNO, dhanhq_sdk.BSE_FNO, dhanhq_sdk.MCX):
                 dhan_product = dhanhq_sdk.MARGIN
             else:
                 dhan_product = dhanhq_sdk.CNC
@@ -1436,7 +1438,7 @@ class Dhan(BrokerBase):
                 try:
                     payload = dict(
                         security_id=str(order.scrip_code),
-                        exchange_segment=exchange_segment,
+                        exchange_segment=api_segment,
                         transaction_type=dhan_transaction,
                         quantity=int(order.quantity),
                         order_type=dhan_order_type,
@@ -2466,12 +2468,23 @@ class Dhan(BrokerBase):
 
             def lookup(sc, ex):
                 try:
-                    ex_char = str(ex)[0].upper() if ex else "N"
-                    rev = self.exchange_mappings.get(ex_char, {}).get("symbol_map_reversed", {})
                     code = int(sc) if sc is not None and not _is_nan(sc) else None
                     if code is None:
                         return None
-                    return rev.get(code)
+                    exchange_key = str(ex or "N").strip().upper()
+                    exchange_keys = ["NCO"] if exchange_key == "NCO" else [exchange_key[0]]
+                    # Dhan returns NCO contracts as NSE_FNO on execution and
+                    # market-data responses.  Preserve NSE F&O precedence, then
+                    # fall back to the distinct NCO map by SecurityId.
+                    if exchange_key in ("NSE_FNO", "NSE_COMM"):
+                        exchange_keys.append("NCO")
+                    for exchange_key in exchange_keys:
+                        long_symbol = self.exchange_mappings.get(exchange_key, {}).get(
+                            "symbol_map_reversed", {}
+                        ).get(code)
+                        if long_symbol:
+                            return long_symbol
+                    return None
                 except Exception:
                     return None
 

@@ -6,7 +6,7 @@ Add segment-safe commodity trading to `tradingapi2`. Use internal exchange codes
 
 ## Current broker status
 
-- Dhan publishes NSE commodities as `NSE` / segment `M`. Its current Python SDK has no NSE Commodity market-feed constant.
+- Dhan publishes NSE commodities as `NSE` / segment `M`. Its market-data, websocket, margin, and order APIs route those security IDs through `NSE_FNO`; NCO remains distinct internally.
 - 5paisa documents NSE Commodity as `Exch=N`, `ExchType=Y` (and BSE Commodity as `B/Y`). Its public master may lag those contracts, so master refresh must retain `Y` rows when published.
 
 ## Design rules
@@ -24,17 +24,17 @@ Add segment-safe commodity trading to `tradingapi2`. Use internal exchange codes
 - Add configurable commodity market sessions and commodity-specific risk limits.
 - Add collision and market-hours tests.
 
-### 2. Dhan read-only support
+### 2. Dhan market-data support
 
 - Parse Dhan commodity master instruments (`FUTCOM`, `OPTFUT`, `FUTIDX`, `OPTIDX`) and their date-first trading symbols.
 - Map NSE/M to NCO/NSE_COMM and MCX/M to MCX/MCX_COMM.
-- Support master refresh, quote, and history using the resolved segment.
-- Keep NSE Commodity streaming disabled until Dhan exposes a verified feed protocol/SDK mapping.
+- Support master refresh, quote, history, and streaming using `NSE_FNO` only at Dhan's API boundary (websocket feed code 2).
 
 ### 3. Dhan execution
 
 - Add segment-aware order, margin, position, trade, and order-reconciliation flows.
 - Validate in paper mode, then run an explicitly authorized one-contract live smoke test per supported product type.
+- Current live result (2026-12-19): quote and streaming worked for `GOLD_OPT_20270129_CALL_168500` (security ID 121601), but Dhan rejected both quantity `1` and `1000` with `DH-905 Invalid Quantity`; no broker order ID was created. Treat NCO order execution as broker-blocked until Dhan corrects its master/OMS contract metadata. Do not infer a quantity conversion from `SEM_LOT_UNITS=1`.
 
 ### 4. 5paisa NCO support
 
@@ -57,7 +57,7 @@ Add segment-safe commodity trading to `tradingapi2`. Use internal exchange codes
 ## Acceptance criteria
 
 - NCO and MCX contracts never collide in forward or reverse mappings.
-- Dhan retains NSE Commodity instruments with correct lot and tick metadata.
+- Dhan retains NSE Commodity instruments with correct segment and tick metadata; order lot metadata must be validated with Dhan before NCO execution is enabled.
 - 5paisa NCO quote, history, and order requests use `N/Y` without colliding with NSE equity/F&O mappings.
 - Historical, quote, margin, and order flows retain segment identity end to end.
 - Commodity minute bars obey commodity session configuration.
