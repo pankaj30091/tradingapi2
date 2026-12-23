@@ -4046,6 +4046,8 @@ def place_combo_order(
         price_types: List of price types for each symbol
         validate_db_position: Whether to validate database position
         paper: Whether this is a paper trade
+        freeze_limit_lots: Maximum combo units per slice. Without a configured limit,
+            Dhan and FivePaisa MCX orders allow one master lot per leg per slice.
         exit_int_order_id: Restrict all exit legs/slices to this internal order; empty uses FIFO.
 
     Returns:
@@ -4127,27 +4129,40 @@ def place_combo_order(
     ) = _sort_list(symbols, quantities, price_types, additional_infos, exchanges, trigger_prices)
     assert isinstance(trigger_prices, list)
 
-    # Auto-detect freeze limit from config if not explicitly provided.
-    # FNO symbols without a configured limit are refused — placing an oversized
-    # FNO order without a freeze limit is unsafe.
-    if freeze_limit_lots is None and symbols:
-        first_sym = symbols[0]
-        if _is_fno_symbol(first_sym):
-            freeze_limit_lots = _get_freeze_limit_lots(execution_broker, first_sym)
-            if freeze_limit_lots is None:
-                first_leg = first_sym.split(":")[0].split("?")[0].strip()
-                underlying = first_leg.split("_")[0]
-                broker_name = getattr(getattr(execution_broker, "broker", None), "name", "") or ""
-                trading_logger.log_error(
-                    f"freeze_limit not configured for FNO "
-                    f"underlying={underlying} broker={broker_name}; "
-                    f"order skipped symbol={first_sym}"
-                )
-                return {}
+    # Validate all legs before transmitting any order in a mixed batch.
+    limits = []
+    for symbol, exchange, quantity in zip(symbols, exchanges, quantities):
+        limit = freeze_limit_lots
+        if _is_fno_symbol(symbol):
+            if exchange in {"M", "MCX"} and execution_broker.broker.name in {"DHAN", "FIVEPAISA"}:
+                sizes = execution_broker.exchange_mappings[exchange].get("contractsize_map", {})
+                step = 1
+                caps = []
+                for leg, ratio in parse_combo_symbol(symbol).items():
+                    size = float(sizes.get(leg) or 0)
+                    if not size.is_integer() or size <= 0 or not ratio:
+                        raise ValidationError(f"Invalid MCX lot size or ratio for {leg}")
+                    ratio = abs(int(ratio))
+                    step = math.lcm(step, int(size) // math.gcd(int(size), ratio))
+                    if limit is None:
+                        cap = get_fno_freeze_limit(execution_broker.broker.name, leg.split("_")[0])
+                        # Without a configured cap, allow at most one master lot per leg.
+                        caps.append((cap if cap is not None else int(size)) // ratio)
+                if limit is None:
+                    limit = min(caps)
+                limit = int(limit) // step * step
+                if limit <= 0 or quantity % step:
+                    raise ValidationError(f"Invalid MCX quantity or slice limit for {symbol} (step {step})")
+            elif limit is None:
+                limit = _get_freeze_limit_lots(execution_broker, symbol)
+                if limit is None:
+                    trading_logger.log_error(f"freeze_limit not configured for FNO; order skipped symbol={symbol}")
+                    return {}
+        limits.append(limit)
 
     out = {}
-    for symbol, exchange, quantity, price_type, additional_info, trigger_price in zip(
-        symbols, exchanges, quantities, price_types, additional_infos, trigger_prices
+    for symbol, exchange, quantity, price_type, additional_info, trigger_price, freeze_limit_lots in zip(
+        symbols, exchanges, quantities, price_types, additional_infos, trigger_prices, limits
     ):
         if entry:
             side = "BUY" if quantity > 0 else "SHORT"

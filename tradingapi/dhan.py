@@ -163,18 +163,15 @@ def _segment_to_exchange_char(segment: Any, exchange: Any = None) -> str:
 
 
 def _segment_to_feed_code(segment: Any) -> int:
-    # Dhan's master labels NSE Commodity as NSE_COMM, but its market-data
-    # endpoints and websocket route those security IDs through NSE_FNO.
-    if str(segment or "").strip().upper() == "NSE_COMM":
-        return _segment_to_feed_code(dhanhq_sdk.NSE_FNO)
+    if str(segment or "").strip().upper() in {"NCO", "NSE_COMM"}:
+        raise ValidationError("Dhan NCO streaming is disabled: security IDs collide with NSE F&O")
     attr_name, default_value = _DHAN_FEED_SEGMENT_MAP.get(str(segment or "").strip().upper(), ("NSE", 1))
     return int(getattr(MarketFeed, attr_name, default_value))
 
 
 def _dhan_market_data_segment(segment: Any) -> str:
     """Translate Dhan master segments to Dhan's API wire segments."""
-    normalized = str(segment or "").strip().upper()
-    return dhanhq_sdk.NSE_FNO if normalized == "NSE_COMM" else normalized
+    return str(segment or "").strip().upper()
 
 
 def _clean_symbol(value: Any) -> str:
@@ -1297,9 +1294,12 @@ class Dhan(BrokerBase):
 
     def _resolve_symbol_lookup(self, long_symbol: str, exchange: Optional[str] = None):
         exchange_key = str(exchange or "").strip().upper()
-        preferred = "NCO" if exchange_key == "NCO" else (exchange_key[0] if exchange_key else None)
+        preferred = "NCO" if exchange_key in {"NCO", "NSE_COMM"} else (exchange_key[0] if exchange_key else None)
         search_order = [preferred] if preferred else []
-        search_order.extend([ex for ex in ("N", "B", "M", "NCO") if ex not in search_order])
+        if preferred not in {"M", "NCO"}:
+            search_order.extend(ex for ex in ("N", "B") if ex != preferred)
+            if not preferred:
+                search_order.extend(("M", "NCO"))
 
         for exch_char in search_order:
             exchange_data = self.exchange_mappings.get(exch_char, {})
@@ -1413,7 +1413,7 @@ class Dhan(BrokerBase):
                 raise ValidationError(f"Invalid order_type: {order.order_type}")
 
             # Dhan uses MARGIN for carry-forward derivatives; CNC is only for delivery equities.
-            exchange_segment = self._exch_char_to_seg(order.long_symbol, order.exchange)
+            exchange_segment = self._exch_char_to_seg(order.long_symbol, exch_char)
             if order.is_intraday:
                 dhan_product = dhanhq_sdk.INTRA
             elif exchange_segment in (dhanhq_sdk.NSE_FNO, dhanhq_sdk.BSE_FNO, dhanhq_sdk.MCX, "NSE_COMM"):
@@ -1964,10 +1964,10 @@ class Dhan(BrokerBase):
                 _INDEX_UNDERLYINGS = ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "SENSEX")
                 symbol_upper = str(long_symbol).upper()
                 instrument_name = self.exchange_mappings.get(str(exch_char), {}).get("instrument_map", {}).get(long_symbol)
-                if exchange_segment == "NSE_COMM":
-                    instrument_type = "OPTSTK" if "_OPT_" in symbol_upper else "FUTSTK"
-                elif instrument_name in {"FUTCOM", "OPTFUT", "FUTIDX", "OPTIDX"}:
+                if instrument_name in {"FUTCOM", "OPTFUT", "FUTIDX", "OPTIDX"}:
                     instrument_type = instrument_name
+                elif exchange_segment in {"NSE_COMM", "MCX_COMM"}:
+                    instrument_type = "OPTFUT" if "_OPT_" in symbol_upper else "FUTCOM"
                 elif "_OPT_" in symbol_upper:
                     is_index_derivative = symbol_upper.startswith(_INDEX_UNDERLYINGS)
                     instrument_type = "OPTIDX" if is_index_derivative else "OPTSTK"
@@ -1976,8 +1976,6 @@ class Dhan(BrokerBase):
                     instrument_type = "FUTIDX" if is_index_derivative else "FUTSTK"
                 elif exchange_segment == "IDX_I" or "_IND___" in symbol_upper:
                     instrument_type = "INDEX"
-                elif exchange_segment == "MCX_COMM":
-                    instrument_type = "FUTCOM"
                 elif exchange_segment in ("NSE_CURRENCY", "BSE_CURRENCY"):
                     instrument_type = "FUTCUR"
                 else:
@@ -2544,11 +2542,14 @@ class Dhan(BrokerBase):
                 trading_logger.log_info("Skipping Dhan streaming start during interpreter shutdown")
                 return
 
-            def _build_instruments(sym_list):
+            if str(exchange).strip().upper() in {"NCO", "NSE_COMM"}:
+                raise ValidationError("Dhan NCO streaming is disabled")
+
+            def _build_instruments(sym_list, venues=None):
                 instruments = []
                 stream_symbol_map: Dict[tuple[int, int], tuple[str, str]] = {}
                 for sym in sym_list:
-                    exch_char, security_id, seg = self._resolve_symbol_lookup(sym, exchange)
+                    exch_char, security_id, seg = self._resolve_symbol_lookup(sym, (venues or {}).get(sym, exchange))
                     if exch_char is not None and security_id is not None and seg is not None:
                         feed_segment = _segment_to_feed_code(seg)
                         security_id_int = int(security_id)
@@ -2667,15 +2668,19 @@ class Dhan(BrokerBase):
 
             if operation == "s":
                 delta_symbols = [s for s in symbols if s not in self.subscribed_symbols]
-                self.subscribed_symbols.extend(delta_symbols)
+                next_symbols = self.subscribed_symbols + delta_symbols
             elif operation == "u":
                 delta_symbols = [s for s in symbols if s in self.subscribed_symbols]
-                self.subscribed_symbols = [s for s in self.subscribed_symbols if s not in delta_symbols]
+                next_symbols = [s for s in self.subscribed_symbols if s not in delta_symbols]
             else:
-                delta_symbols = []
+                raise ValidationError("Invalid streaming operation")
 
-            all_instruments, stream_symbol_map = _build_instruments(self.subscribed_symbols)
             delta_instruments, _ = _build_instruments(delta_symbols)
+            if len(delta_instruments) != len(delta_symbols):
+                raise ValidationError(f"Unknown streaming symbol for {exchange}")
+            previous = {sym: venue for sym, venue in self._stream_symbol_map.values()}
+            all_instruments, stream_symbol_map = _build_instruments(next_symbols, previous)
+            self.subscribed_symbols = next_symbols
             stream_prices = {symbol: self._stream_prices.get(symbol, Price()) for symbol, _ in stream_symbol_map.values()}
             self._stream_symbol_map = stream_symbol_map
             self._stream_prices = stream_prices

@@ -155,6 +155,14 @@ def _api_exchange_from_internal(exchange: str) -> str:
     return {"NCO": "N", "BCO": "B"}.get(str(exchange).upper(), str(exchange).upper())
 
 
+def _mcx_lots(mapping, symbol, quantity):
+    size = float(mapping.get("contractsize_map", {}).get(symbol) or 0)
+    units = float(quantity)
+    if not size.is_integer() or size <= 0 or units <= 0 or units % size:
+        raise ValidationError(f"Invalid MCX quantity {quantity} for {symbol} (lot size {size})")
+    return int(units // size)
+
+
 # Enhanced exception handler with structured logging
 def my_handler(typ, value, trace):
     context = create_error_context(
@@ -1114,7 +1122,8 @@ class FivePaisa(BrokerBase):
                     "PlaceModifyCancel": "P",
                     "OrderType": order_type,
                     "Price": price,
-                    "Qty": abs(net_qty),
+                    "Qty": (_mcx_lots(self.exchange_mappings[exch_key], long_symbol, abs(net_qty))
+                            if exch_key == "M" else abs(net_qty)),
                     "IsIntraday": False,
                 })
 
@@ -1423,6 +1432,8 @@ class FivePaisa(BrokerBase):
             # Set broker and get scrip code
             order.broker = self.broker
             try:
+                if str(order.exchange).upper() == "MCX":
+                    order.exchange = "M"
                 mapping = self.exchange_mappings[order.exchange]
                 order.scrip_code = mapping["symbol_map"].get(order.long_symbol, None)
             except KeyError as e:
@@ -1457,24 +1468,12 @@ class FivePaisa(BrokerBase):
                 if not order.paper:
                     # Real order placement
                     try:
-                        # Calculate quantity for MCX
+                        quantity = order.quantity
+                        disclosed = getattr(order, "disqty", 0)
                         if order.exchange == "M":
-                            min_size = self.exchange_mappings[order.exchange]["contractsize_map"].get(order.long_symbol)
-                            quantity: Optional[int] = None
-                            if min_size is not None and order.quantity is not None:
-                                quantity = int(round(order.quantity / min_size, 0))
-                            else:
-                                trading_logger.log_warning(
-                                    "Could not calculate quantity for MCX",
-                                    {
-                                        "min_size": min_size,
-                                        "order_quantity": order.quantity,
-                                        "long_symbol": order.long_symbol,
-                                    },
-                                )
-                                quantity = order.quantity
-                        else:
-                            quantity = order.quantity
+                            quantity = _mcx_lots(mapping, order.long_symbol, quantity)
+                            if disclosed and float(disclosed):
+                                disclosed = _mcx_lots(mapping, order.long_symbol, disclosed)
 
                         # Place order with API
                         payload = {
@@ -1487,7 +1486,7 @@ class FivePaisa(BrokerBase):
                             "RemoteOrderID": order.remote_order_id,
                             "IsStopLossOrder": bool(order.is_stoploss_order),
                             "StopLossPrice": order.stoploss_price if has_trigger else order.stoploss_price,
-                            "DisQty": getattr(order, "disqty", quantity),
+                            "DisQty": disclosed,
                             "IsIntraday": bool(order.is_intraday),
                             "AHPlaced": order.ahplaced,
                             "IOCOrder": bool(order.ioc_order),
@@ -1896,18 +1895,8 @@ class FivePaisa(BrokerBase):
                 try:
                     exch_order_id = order.exch_order_id
 
-                    # Calculate order quantity
                     if order.exchange == "M":
-                        long_symbol = order.long_symbol
-                        contract_size = self.exchange_mappings[order.exchange]["contractsize_map"].get(long_symbol)
-                        if contract_size:
-                            order_quantity = int(round(new_quantity / contract_size, 0))
-                        else:
-                            trading_logger.log_warning(
-                                "Contract size not found for MCX",
-                                {"long_symbol": long_symbol, "exchange": order.exchange},
-                            )
-                            order_quantity = new_quantity
+                        order_quantity = _mcx_lots(self.exchange_mappings["M"], order.long_symbol, new_quantity)
                     else:
                         order_quantity = new_quantity - (fills.fill_size if fills else 0)
                         order_quantity = order_quantity if order_quantity > 0 else 0
@@ -3132,13 +3121,19 @@ class FivePaisa(BrokerBase):
                         )
                         continue
 
+                    # FivePaisa MCX history omits the requested end date unless
+                    # `end` is two calendar days later. NSE end dates stay inclusive.
+                    api_end_str = date_end_str
+                    if str(exch).upper() == "M":
+                        api_end_str = (date_end_dt + dt.timedelta(days=2)).strftime("%Y-%m-%d")
+
                     def fetch_historical_data():
                         api = self.api
                         if api is None:
                             raise BrokerConnectionError("API client not initialized")
                         self._wait_for_historical_rate_limit()
                         return api.historical_data(
-                            exch, exch_type, row_outer["Scripcode"], periodicity, date_start_str, date_end_str
+                            exch, exch_type, row_outer["Scripcode"], periodicity, date_start_str, api_end_str
                         )
 
                     session_generation = self._session_generation
@@ -3223,9 +3218,21 @@ class FivePaisa(BrokerBase):
                     if isinstance(data, pd.DataFrame) and len(data) > 0:
                         try:
                             data = cast(pd.DataFrame, data)
-                            data.columns = ["date", "open", "high", "low", "close", "volume"]
+                            data = data.copy()
+                            fields = ["date", "open", "high", "low", "close", "volume"]
+                            extras = [str(c).lower().replace("_", "").replace(" ", "") for c in data.columns[6:]]
+                            data.columns = fields + extras
+                            data.rename(columns={"openinterest": "oi", "6": "oi"}, inplace=True)
+                            for field in ("oi", "intoi"):
+                                if field in data:
+                                    data[field] = pd.to_numeric(data[field], errors="coerce").fillna(0).astype("int64")
                             data["date"] = pd.to_datetime(data["date"])
-                            data["date"] = data["date"].dt.tz_localize("Asia/Kolkata")
+                            if data["date"].dt.tz is None:
+                                data["date"] = data["date"].dt.tz_localize("Asia/Kolkata")
+                            else:
+                                data["date"] = data["date"].dt.tz_convert("Asia/Kolkata")
+                            if str(exch).upper() == "M":
+                                data = data[data["date"].dt.date.between(date_start_dt.date(), date_end_dt.date())]
                             if "m" in periodicity:
                                 in_session = data["date"].map(
                                     lambda timestamp: is_within_market_hours(

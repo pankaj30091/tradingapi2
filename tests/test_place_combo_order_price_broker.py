@@ -89,6 +89,25 @@ def test_invalid_exit_target_rejected(entry, validate, target):
                                price_types=["MKT"], exit_int_order_id=target)
 
 
+@pytest.mark.parametrize("name,size,cap,expected", [
+    ("DHAN", 1, None, [1, 1, 1]),
+    ("FIVEPAISA", 2500, None, [2500, 2500, 2500]),
+    ("FIVEPAISA", 2500, 5200, [5000, 2500]),
+])
+def test_mcx_order_slices(monkeypatch, name, size, cap, expected):
+    broker = _execution_broker()
+    broker.broker.name = name
+    symbol = "COPPER_FUT_20261231__"
+    broker.map_exchange_for_api.return_value = "M"
+    broker.exchange_mappings = {"M": {"contractsize_map": {symbol: size}, "exchangetype_map": {symbol: "D"}}}
+    transmit = Mock(return_value="TEST_1")
+    monkeypatch.setattr(utils, "transmit_entry_order", transmit)
+    monkeypatch.setattr(utils, "get_fno_freeze_limit", lambda *args: cap)
+    monkeypatch.setattr(utils.time, "sleep", lambda _: None)
+    utils.place_combo_order(broker, "TEST", [symbol], [3 * size], entry=True, exchanges=["MCX"], price_types=["MKT"])
+    assert [call.args[2].quantity for call in transmit.call_args_list] == expected
+
+
 def test_place_combo_order_forwards_price_broker_for_exit(monkeypatch):
     execution_broker = _execution_broker()
     data_broker = Mock()
