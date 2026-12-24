@@ -120,3 +120,28 @@ def test_orderbook_missing_status_does_not_reject_partial_fill(book_status):
     assert result.status == OrderStatus.OPEN
     assert result.fill_size == 100
     assert result.fill_price == 16
+
+
+def test_orderbook_missing_status_uses_rejection_reason():
+    import datetime as dt
+    from tradingapi.broker_base import Brokers, OrderStatus
+
+    order = SimpleNamespace(
+        broker_order_id="456", exch_order_id="0", remote_order_id=dt.datetime.today().strftime("%Y%m%d") + "09160000",
+        long_symbol="test", exchange="NSE", exchange_segment="D", scrip_code=1,
+        quantity=100, price=20, message="", broker=Brokers.FIVEPAISA,
+    )
+    api = Mock()
+    api.order_book.return_value = [{
+        "BrokerOrderId": "456", "ExchOrderID": 0, "Reason": "Rejected by exchange",
+        "TradedQty": 0, "AveragePrice": 0, "Exch": "N",
+    }]
+    broker = SimpleNamespace(
+        api=api, broker=Brokers.FIVEPAISA, _fetch_trade_book=Mock(return_value=[]),
+        exchange_mappings={"NSE": {"exchange_map": {"test": "N"}}},
+    )
+
+    result = FivePaisa.get_order_info(broker, broker_order_id="456", order=order, resolve_terminal=False)
+
+    assert result.status == OrderStatus.REJECTED
+    assert result.fill_size == 0
