@@ -88,3 +88,35 @@ def test_order_info_aggregates_fills_and_uses_orderbook_status(quantity, executi
         api.order_book.assert_not_called()
     else:
         api.order_book.assert_called_once()
+
+
+@pytest.mark.parametrize("book_status", [None, float("nan")])
+def test_orderbook_missing_status_does_not_reject_partial_fill(book_status):
+    import datetime as dt
+    from tradingapi.broker_base import Brokers, OrderStatus
+
+    order = SimpleNamespace(
+        broker_order_id="456", exch_order_id="123", remote_order_id=dt.datetime.today().strftime("%Y%m%d") + "09160000",
+        long_symbol="test", exchange="NSE", exchange_segment="D", scrip_code=1,
+        quantity=150, price=20, message="", broker=Brokers.FIVEPAISA,
+    )
+    row = {
+        "BrokerOrderId": "456", "ExchOrderID": "123", "TradedQty": 100,
+        "AveragePrice": 16, "Exch": "N",
+    }
+    if book_status is not None:
+        row["OrderStatus"] = book_status
+    api = Mock()
+    api.order_book.return_value = [row]
+    broker = SimpleNamespace(
+        api=api, broker=Brokers.FIVEPAISA,
+        _fetch_trade_book=Mock(return_value=[{"Qty": 40, "Rate": 10, "ExchOrderID": "123"},
+                                             {"Qty": 60, "Rate": 20, "ExchOrderID": "123"}]),
+        exchange_mappings={"NSE": {"exchange_map": {"test": "N"}}},
+    )
+
+    result = FivePaisa.get_order_info(broker, broker_order_id="456", order=order, resolve_terminal=False)
+
+    assert result.status == OrderStatus.OPEN
+    assert result.fill_size == 100
+    assert result.fill_price == 16

@@ -2444,8 +2444,10 @@ class FivePaisa(BrokerBase):
                         if len(fivepaisa_order) == 1:
                             reason = str(fivepaisa_order.Reason.iloc[0] if "Reason" in fivepaisa_order.columns else "")
                             exch_id = fivepaisa_order.ExchOrderID.iloc[0]
+                            raw_status = fivepaisa_order["OrderStatus"].iloc[0] if "OrderStatus" in fivepaisa_order.columns else ""
+                            status_text = "" if pd.isna(raw_status) else str(raw_status).lower()
                             if (
-                                bool(fivepaisa_order.OrderStatus.str.lower().str.contains("rejected").iloc[0])
+                                "rejected" in status_text
                                 or is_broker_side_terminal_order(exch_id, reason or order.message)
                             ):
                                 if resolve_terminal:
@@ -2469,7 +2471,7 @@ class FivePaisa(BrokerBase):
                                 fill_size = fivepaisa_order.TradedQty.iloc[0]
                                 fill_price = fivepaisa_order.AveragePrice.iloc[0]
                                 status = OrderStatus.UNDEFINED
-                                if "cancel" in fivepaisa_order.OrderStatus.str.lower().iloc[0]:
+                                if "cancel" in status_text:
                                     status = OrderStatus.CANCELLED
                                 elif fill_size == round(float(order.quantity)):
                                     status = OrderStatus.FILLED
@@ -2535,13 +2537,15 @@ class FivePaisa(BrokerBase):
                             status = OrderStatus.UNDEFINED
                             for index, row in fivepaisa_order.iterrows():
                                 if row["BrokerOrderId"] == int(broker_order_id):
+                                    raw_status = row.get("OrderStatus", "")
+                                    status_text = "" if pd.isna(raw_status) else str(raw_status).lower()
                                     order_size = int(row["Qty"])
                                     order_price = float(row["Rate"])
                                     fill_size = int(order_size - row["PendingQty"])
                                     fill_price = float(row["AveragePrice"])
-                                    if "cancel" in row["OrderStatus"].lower():
+                                    if "cancel" in status_text:
                                         status = OrderStatus.CANCELLED
-                                    elif "reject" in row["OrderStatus"].lower():
+                                    elif "reject" in status_text:
                                         trading_logger.log_info(
                                             "Order rejected",
                                             {"broker_order_id": broker_order_id, "reason": row["Reason"]},
